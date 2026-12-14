@@ -1,4 +1,4 @@
-#!/usr/bin/env python
+﻿#!/usr/bin/env python
 # -*- coding: utf-8 -*-
 r"""dl2.py -- 多连接分段高速下载器（IDM 思路，纯 Python，只用标准库）。
 
@@ -197,8 +197,13 @@ def find_checksum(url, name):
     return None, None
 
 
-def _proxy_for(tls):
+def _proxy_for(tls, host=""):
+    # localhost 永远不走代理；其他主机尊重系统/环境的 no_proxy（以前只有 getproxies，没有 bypass）
+    if host and host.lower() in ("localhost", "127.0.0.1", "::1"):
+        return None
     try:
+        if host and urllib.request.proxy_bypass(host):
+            return None
         return urllib.request.getproxies().get("https" if tls else "http")
     except Exception:
         return None
@@ -213,10 +218,14 @@ def split_target(url):
 
 def connect(scheme, host, port, timeout=CONNECT_TIMEOUT):
     """建一条连接（系统开着代理时走代理隧道）。"""
-    proxy = _proxy_for(scheme == "https")
+    proxy = _proxy_for(scheme == "https", host)
     if proxy:
         p = urllib.parse.urlsplit(proxy if "://" in proxy else "http://" + proxy)
-        c = http.client.HTTPSConnection(p.hostname, p.port or 8080, timeout=timeout, context=CTX)
+        if scheme == "https":
+            c = http.client.HTTPSConnection(p.hostname, p.port or 8080, timeout=timeout, context=CTX)
+        else:
+            # 明文目标走 CONNECT 隧道：以前这里一律用 HTTPSConnection，连 http 目标会直接 TLS 握手失败
+            c = http.client.HTTPConnection(p.hostname, p.port or 8080, timeout=timeout)
         c.set_tunnel(host, port)
         return c
     if scheme == "https":
