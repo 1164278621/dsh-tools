@@ -1,4 +1,4 @@
-# dsh-tools
+﻿# dsh-tools
 
 日常攒下来的一堆 Windows 小工具：下载器、Markdown 体检、画图、行程表、UPnP、adb 包装、系统体检。
 不依赖框架，Python 只用标准库（标注了额外依赖的除外），PowerShell 用 Windows 自带 5.1 即可。
@@ -17,7 +17,7 @@
 | `trip/` | `trip_build.py` | 行程 JSON → xlsx，时间轴 + 花销公式 + 待核（需 openpyxl） |
 | `net/` | `upnp.py` | UPnP/IGD 端口映射、查外网 IP（纯标准库） |
 |  | `qb.py` / `bc.py` | qBittorrent / BitComet Web API 任务管理 |
-| `adb/` | `phone.ps1` / `droid.ps1` | 按文字点屏、截图、dump、滚动；`phone.cmd` 免 ExecutionPolicy |
+| `adb/` | `phone_u2.py` | 按文字点屏、截图、dump、滚动（uiautomator2 + adbutils）；`phone.cmd` 是入口。旧 `phone.ps1`/`droid.ps1` 保留备用 |
 | `sys/` | `set-icons.ps1` | 文件夹自定义图标（desktop.ini + 只读 + 刷新缓存） |
 |  | `disk-audit.ps1` | 只读磁盘体检：目录占比、最大文件、安装包、空目录 |
 |  | `downloads-unify.ps1` | 统一 IDM / qB / BitComet 的下载目录，默认干跑 |
@@ -40,7 +40,7 @@ python lint\md_lint.py doc.md --profile tts
 powershell -ExecutionPolicy Bypass -File lint\script_health.ps1
 python trip\trip_build.py trip.json -o trip.xlsx
 python net\upnp.py discover
-set QB_URL=http://127.0.0.1:8080&& set QB_USER=admin&& set QB_PASS=yourpass&& python net\qb.py list
+set QB_URL=http://127.0.0.1:18080&& set QB_USER=admin&& set QB_PASS=yourpass&& python net\qb.py list
 ```
 
 ## 已知约定
