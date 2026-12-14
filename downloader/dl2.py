@@ -65,6 +65,11 @@ def write_status(total, done, speed, conns, conns_total, state="running"):
 
 class SlowSource(Exception):
     pass
+
+
+class SegYield(Exception):
+    """这一段被更快的空闲连接接走：先停、把已写的字节刷盘，再由别人续。"""
+    pass
 GITHUB_HOSTS = ("github.com", "raw.githubusercontent.com", "codeload.github.com",
                 "objects.githubusercontent.com", "gist.githubusercontent.com")
 GH_MIRRORS = ("https://gh-proxy.com/", "https://ghfast.top/")
@@ -330,7 +335,7 @@ def _ranged_round(blocks, total_size, dest, endpoints, plan, retries, pf, stall,
                   etag="", deadline=None):
     """跑一轮并发。endpoints=源列表，plan=每个线程用第几个源。返回没下完的段。"""
     queue = blocks[:]
-    qlock = threading.Lock()
+    qlock = threading.Condition()
     finished = []
     fail_streak = [0] * len(endpoints)
     ep_dead = [False] * len(endpoints)
@@ -338,6 +343,11 @@ def _ranged_round(blocks, total_size, dest, endpoints, plan, retries, pf, stall,
     abort = threading.Event()
     state_lock = threading.Lock()
     state_path = dest + ".dl2state"
+    total_workers = min(len(plan), max(1, len(blocks)))
+    use_ramp = total_workers > 2          # 学 Gopeed 的 slow start：1→2→4… 每批连上再放开下一批
+    ramp = {"pending": 0, "ready": 0}
+    ramp_cond = threading.Condition()
+    active = {}          # idx -> {pos, end, t0, yield}：正在下的段，供慢连接窃取用
 
     partials = {}
     if os.path.exists(state_path):
@@ -379,8 +389,26 @@ def _ranged_round(blocks, total_size, dest, endpoints, plan, retries, pf, stall,
             pass
 
     def take():
-        with qlock:
-            return queue.pop() if queue else None
+        while True:
+            victim = None
+            with qlock:
+                if queue:
+                    return queue.pop()
+                now = time.time()
+                for k, a in active.items():
+                    rem = a["end"] - a["pos"] + 1
+                    if rem > 512 * 1024 and now - a["t0"] > 3 and not a["yield"]:
+                        if victim is None or rem > victim[1]:
+                            victim = (k, rem)
+                if victim is not None:
+                    active[victim[0]]["yield"] = True
+                has_active = bool(active)
+                if has_active and victim is None:
+                    qlock.wait(timeout=0.5)
+            if victim is not None:
+                log(f"[dl2] 空闲连接接走慢段 {victim[0]}（剩 {victim[1] / 1024:.0f}KB）")
+            if not has_active:
+                return None
 
     def worker(ep_idx):
         ep = endpoints[ep_idx]
@@ -389,6 +417,17 @@ def _ranged_round(blocks, total_size, dest, endpoints, plan, retries, pf, stall,
         fh = open(dest, "r+b", buffering=0)   # 无缓冲：整段一次 write，不再走 8KB 缓冲
         conn = None
         last_save = [0.0]
+        signaled = [not use_ramp]
+
+        def ramp_signal():
+            if signaled[0]:
+                return
+            signaled[0] = True
+            with ramp_cond:
+                ramp["ready"] += 1
+                if ramp["ready"] >= ramp["pending"]:
+                    ramp_cond.notify_all()
+
         try:
             while (not abort.is_set() and not pf.stop.is_set() and not ep_dead[ep_idx]
                    and (deadline is None or time.time() < deadline)):
@@ -405,12 +444,14 @@ def _ranged_round(blocks, total_size, dest, endpoints, plan, retries, pf, stall,
                 buf = None
                 want = end - start + 1
                 ok = False
+                requeued = False
                 for attempt in range(1, retries + 1):
                     try:
                         if conn is None:
                             # 多源时读超时缩短到 5 秒：一个源憋着不发数据就赶紧踢掉
                             conn = open_conn(ep["scheme"], ep["host"], ep["port"],
                                              read_timeout=5.0 if multi else None)
+                            ramp_signal()
                         conn.request("GET", ep["path"], headers={
                             "User-Agent": UA,
                             "Range": f"bytes={start}-{end}",
@@ -427,12 +468,17 @@ def _ranged_round(blocks, total_size, dest, endpoints, plan, retries, pf, stall,
                             return
                         if r.status not in (206, 416):
                             raise IOError(f"HTTP {r.status}")
+                        with qlock:
+                            active[idx] = {"pos": start, "end": end,
+                                           "t0": time.time(), "yield": False}
                         left = want
                         buf = bytearray(min(want, 4 * 1024 * 1024))
                         used = 0
                         seg_t0 = time.time()
+                        # read1: 有多少先读多少，不再死等凑满 512KB——慢连接也能及时记账/被接走
+                        read_chunk = getattr(r, "read1", r.read)
                         while left > 0:
-                            b = r.read(min(READ_BUF, left))
+                            b = read_chunk(min(READ_BUF, left))
                             if not b:
                                 raise IOError("连接被断（断流）")
                             left -= len(b)
@@ -446,6 +492,15 @@ def _ranged_round(blocks, total_size, dest, endpoints, plan, retries, pf, stall,
                                 buf.extend(len(b))
                             buf[used:used + len(b)] = b
                             used += len(b)
+                            with qlock:
+                                a = active.get(idx)
+                                if a is not None:
+                                    a["pos"] = start + used
+                                    gy = a.get("yield", False)
+                                else:
+                                    gy = False
+                            if gy:
+                                raise SegYield()
                         view = memoryview(buf)[:used]
                         fh.seek(start)
                         while view:
@@ -458,18 +513,33 @@ def _ranged_round(blocks, total_size, dest, endpoints, plan, retries, pf, stall,
                             conn = None
                         ok = True
                         break
-                    except SlowSource as e:
+                    except SegYield:
                         flush_partial(idx, seg_start, buf, used)
                         with qlock:
+                            active.pop(idx, None)
                             queue.append(blk)
+                            qlock.notify_all()
+                        requeued = True
+                        break
+                    except SlowSource as e:
+                        ramp_signal()
+                        flush_partial(idx, seg_start, buf, used)
+                        with qlock:
+                            active.pop(idx, None)
+                            queue.append(blk)
+                            qlock.notify_all()
                         ep_dead[ep_idx] = True
                         log(f"[!] 踢掉慢源：{e}")
                         return
                     except (TimeoutError, socket.timeout):
+                        ramp_signal()
                         flush_partial(idx, seg_start, buf, used)
+                        with qlock:
+                            active.pop(idx, None)
                         if multi:
                             with qlock:
                                 queue.append(blk)
+                                qlock.notify_all()
                             ep_dead[ep_idx] = True
                             log(f"[!] 源 {ep['label']} 读超时，踢掉")
                             return
@@ -495,11 +565,15 @@ def _ranged_round(blocks, total_size, dest, endpoints, plan, retries, pf, stall,
                             break
                         time.sleep(min(3.0, 0.5 * attempt))
                     except RuntimeError as e:
+                        ramp_signal()
                         # 服务器不认 Range，整轮作废
                         abort.set()
                         raise
                     except Exception as e:
+                        ramp_signal()
                         flush_partial(idx, seg_start, buf, used)
+                        with qlock:
+                            active.pop(idx, None)
                         with qlock:
                             ra = partials.get(idx)
                         if ra and start < ra <= end:
@@ -522,15 +596,22 @@ def _ranged_round(blocks, total_size, dest, endpoints, plan, retries, pf, stall,
                 if ok:
                     fail_streak[ep_idx] = 0
                     with qlock:
+                        active.pop(idx, None)
                         finished.append(idx)
                         partials.pop(idx, None)
+                        qlock.notify_all()
                     now = time.time()
                     if now - last_save[0] > 2.0:
                         last_save[0] = now
                         save(finished)
+                elif requeued:
+                    time.sleep(0.05)   # 让等着的空闲连接先拿到让出的段
+                    continue
                 else:
                     with qlock:
+                        active.pop(idx, None)
                         queue.append(blk)  # 放回去，下一轮/换连接再试
+                        qlock.notify_all()
                     if fail_streak[ep_idx] >= 3 and len(endpoints) > 1:
                         log(f"[!] 源 {ep['label']} 连续失败 {fail_streak[ep_idx]} 次，停掉这个源")
                         return
@@ -549,13 +630,37 @@ def _ranged_round(blocks, total_size, dest, endpoints, plan, retries, pf, stall,
             except Exception:
                 pass
 
-    pf.conns_total = min(len(plan), max(1, len(blocks)))
+    pf.conns_total = total_workers
     th = threading.Thread(target=pf.reporter, args=(stall,), daemon=True)
     th.start()
-    ws = [threading.Thread(target=worker, args=(ep_idx,), daemon=True)
-          for ep_idx in plan[:max(1, min(len(plan), len(blocks)))]]
-    for w in ws:
+    ws = []
+
+    def spawn_worker(i):
+        w = threading.Thread(target=worker, args=(plan[i],), daemon=True)
         w.start()
+        ws.append(w)
+
+    if use_ramp:
+        launched, batch = 0, 1
+        while launched < total_workers:
+            k = min(batch, total_workers - launched)
+            with ramp_cond:
+                ramp["pending"] = k
+                ramp["ready"] = 0
+            for j in range(k):
+                spawn_worker(launched + j)
+            with ramp_cond:
+                end_t = time.time() + 3
+                while ramp["ready"] < k:
+                    left = end_t - time.time()
+                    if left <= 0:
+                        break
+                    ramp_cond.wait(timeout=left)
+            launched += k
+            batch = min(total_workers, batch * 2)
+    else:
+        for i in range(total_workers):
+            spawn_worker(i)
     for w in ws:
         w.join()
     pf.stop.set()
