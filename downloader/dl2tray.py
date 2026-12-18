@@ -293,15 +293,21 @@ class TrayUI:
 
     def _items_to_show(self, snap, max_cards=7):
         items = snap.get("items", [])
-        order = {"running": 0, "queued": 1, "paused": 2, "failed": 3, "duplicate": 4}
+        order = {"running": 0, "queued": 1, "paused": 2}
         active = [x for x in items if x["state"] in order]
         if active:
             active.sort(key=lambda x: (order[x["state"]], x.get("created", 0)))
             more = max(0, len(active) - max_cards)
             return active[:max_cards], more, "active"
         recent = [x for x in items if x["state"] == "done"]
-        recent.sort(key=lambda x: x.get("ended", 0))
-        return recent[-max_cards:], max(0, len(recent) - max_cards), "recent" if recent else "empty"
+        recent.sort(key=lambda x: x.get("ended", 0), reverse=True)
+        if recent:
+            return recent[:max_cards], max(0, len(recent) - max_cards), "recent"
+        failed = [x for x in items if x["state"] in ("failed", "duplicate")]
+        failed.sort(key=lambda x: x.get("created", 0), reverse=True)
+        if failed:
+            return failed[:max_cards], max(0, len(failed) - max_cards), "active"
+        return [], 0, "empty"
 
     def _draw_button(self, draw, text, right, y, pal, action, tid, danger=False):
         f = _font("msyh", 12)
