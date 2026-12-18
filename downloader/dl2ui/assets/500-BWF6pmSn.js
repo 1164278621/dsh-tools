@@ -1,1 +1,0 @@
-import{t as e}from"./exception-base-CfYu0zo4.js";import{Kt as t,Nt as n,zt as r}from"./index-IN8L2vBS.js";var i=r({name:`500`,__name:`index`,setup(r){return(r,i)=>{let a=e;return t(),n(a,{type:`500`})}}});export{i as default};
