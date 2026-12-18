@@ -1,10 +1,11 @@
-﻿#!/usr/bin/env python
+#!/usr/bin/env python
 # -*- coding: utf-8 -*-
 r"""dl2.py -- 多连接分段高速下载器（IDM 思路，纯 Python，只用标准库）。
 
 用法：
   tools\dl2.cmd <url> [输出目录] [文件名]
   python dl2.py <url> [--conns=8] [--seg=2] [--stall=20] [--retries=3] [--sha256=...]
+  [--header="Cookie: ..." --headers-file=path]   浏览器接管时由 dl2d 传登录态
 
 和 dl.py 的区别（dl.py 单连接，一条 TCP 吃到底）：
   * 文件切成小段（默认 2MB），N 条连接并行抢段 —— 单连接被限速的源也能跑满
@@ -32,6 +33,7 @@ import urllib.request
 
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+CUSTOM_HEADERS = {}
 CTX = ssl.create_default_context()
 CHUNK = 256 * 1024
 CONNECT_TIMEOUT = 6.0
@@ -43,6 +45,19 @@ MIN_SRC_RATE = 100 * 1024   # 多源时，单源低于这个速度（B/s）就�
 
 # 给可视化面板用的实时状态（每个进程一个文件，面板扫这个目录）
 STATUS = {"file": None, "url": "", "dest": "", "sources": [], "t0": time.time()}
+
+
+def request_headers(extra=None):
+    """浏览器接管带的 Cookie/Referer 等；强制 identity，避免压缩后按字节续传出错。"""
+    headers = {"User-Agent": UA}
+    for k, v in CUSTOM_HEADERS.items():
+        for old in [h for h in headers if h.lower() == k.lower()]:
+            del headers[old]
+        headers[k] = v
+    headers["Accept-Encoding"] = "identity"
+    if extra:
+        headers.update(extra)
+    return headers
 
 
 def write_status(total, done, speed, conns, conns_total, state="running"):
@@ -165,16 +180,16 @@ def _parse_checksum(txt, name):
     `hash  filename` 和 只写一行 hash。"""
     lines = [ln.strip() for ln in txt.splitlines() if ln.strip() and not ln.strip().startswith("#")]
     short = name.split("/")[-1]
-    for ln in lines:                       # 先按文件名精确匹配
+    for ln in lines:                       # 只按文件名精确匹配，后缀相同不能乱认
         parts = ln.replace("*", " ").split()
         if len(parts) >= 2 and len(parts[0]) == 64 and all(c in HEX64 for c in parts[0]):
             f = parts[-1].split("/")[-1]
-            if f == short or short.endswith(f):
+            if f == short:
                 return parts[0].lower()
-    if len(lines) == 1:                    # 整文件就一个 hash
-        v = lines[0].replace("*", " ").split()[0]
-        if len(v) == 64 and all(c in HEX64 for c in v):
-            return v.lower()
+    if len(lines) == 1:                    # 整文件只有一个孤零零的 hash，没有文件名
+        parts = lines[0].replace("*", " ").split()
+        if len(parts) == 1 and len(parts[0]) == 64 and all(c in HEX64 for c in parts[0]):
+            return parts[0].lower()
     return None
 
 
@@ -191,7 +206,7 @@ def find_checksum(url, name):
         if time.time() - t0 > 6:      # 找校验文件最多花 6 秒，别让几条慢链把收尾拖住
             return None, None
         try:
-            req = urllib.request.Request(c, headers={"User-Agent": UA})
+            req = urllib.request.Request(c, headers=request_headers())
             with urllib.request.urlopen(req, timeout=3) as r:
                 txt = r.read(512 * 1024).decode("utf-8", "replace")
         except Exception:
@@ -252,7 +267,7 @@ def probe(url, timeout=8, retries=3):
     last = None
     for i in range(retries):
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": UA, "Range": "bytes=0-0"})
+            req = urllib.request.Request(url, headers=request_headers({"Range": "bytes=0-0"}))
             with urllib.request.urlopen(req, timeout=timeout) as r:
                 cr = r.headers.get("Content-Range") or ""
                 size, ranges = 0, False
@@ -348,6 +363,7 @@ def _ranged_round(blocks, total_size, dest, endpoints, plan, retries, pf, stall,
     ramp = {"pending": 0, "ready": 0}
     ramp_cond = threading.Condition()
     active = {}          # idx -> {pos, end, t0, yield}：正在下的段，供慢连接窃取用
+    errors = []
 
     partials = {}
     if os.path.exists(state_path):
@@ -452,10 +468,8 @@ def _ranged_round(blocks, total_size, dest, endpoints, plan, retries, pf, stall,
                             conn = open_conn(ep["scheme"], ep["host"], ep["port"],
                                              read_timeout=5.0 if multi else None)
                             ramp_signal()
-                        conn.request("GET", ep["path"], headers={
-                            "User-Agent": UA,
-                            "Range": f"bytes={start}-{end}",
-                            "Accept-Encoding": "identity"})
+                        conn.request("GET", ep["path"], headers=request_headers({
+                            "Range": f"bytes={start}-{end}"}))
                         r = conn.getresponse()
                         if r.status == 200:
                             raise RuntimeError("ServerIgnoredRange")
@@ -568,7 +582,10 @@ def _ranged_round(blocks, total_size, dest, endpoints, plan, retries, pf, stall,
                         ramp_signal()
                         # 服务器不认 Range，整轮作废
                         abort.set()
-                        raise
+                        with qlock:
+                            active.pop(idx, None)
+                        errors.append(e)
+                        return
                     except Exception as e:
                         ramp_signal()
                         flush_partial(idx, seg_start, buf, used)
@@ -665,6 +682,8 @@ def _ranged_round(blocks, total_size, dest, endpoints, plan, retries, pf, stall,
         w.join()
     pf.stop.set()
     time.sleep(0.1)
+    if errors:
+        raise errors[0]
     with qlock:
         return [b for b in blocks if b[0] not in finished], finished, refresh.is_set()
 
@@ -723,6 +742,11 @@ def download_ranged(url, info, dest, conns, seg_mb, retries, stall, etag=""):
             except RuntimeError as e:
                 if "ServerIgnoredRange" in str(e):
                     log("[dl2] 服务器不认 Range，改用单连接")
+                    for p in (state_path, dest):
+                        try:
+                            os.remove(p)
+                        except OSError:
+                            pass
                     return False
                 raise
             if not need_refresh:
@@ -763,6 +787,8 @@ def download_ranged(url, info, dest, conns, seg_mb, retries, stall, etag=""):
 
 def download_multi(sources, dest, conns, seg_mb, retries, stall, etag="", extra_urls=None):
     """多源拼接：段共享队列，谁快谁多拿；速度不理想时边跑边补源。"""
+    if not sources:
+        return False
     size = sources[0]["size"]
     eps = []
     tried = set()
@@ -823,6 +849,11 @@ def download_multi(sources, dest, conns, seg_mb, retries, stall, etag="", extra_
         except RuntimeError as e:
             if "ServerIgnoredRange" in str(e):
                 log("[dl2] 有源不认 Range，多源作废")
+                for p in (state_path, dest):
+                    try:
+                        os.remove(p)
+                    except OSError:
+                        pass
                 return False
             raise
         dt = max(0.1, time.time() - t0)
@@ -914,12 +945,12 @@ def download_blind(url, dest, stall=30):
     t0 = time.time()
     wrote = 0
     try:
-        req = urllib.request.Request(url, headers={
-            "User-Agent": UA, "Accept-Encoding": "identity"})
+        req = urllib.request.Request(url, headers=request_headers())
         with urllib.request.urlopen(req, timeout=30) as r:
             total = int(r.headers.get("Content-Length") or 0)
             with open(dest, "wb") as f:
-                last = t0
+                last_report = t0
+                last_byte = t0
                 while True:
                     b = r.read(256 * 1024)
                     if not b:
@@ -927,12 +958,13 @@ def download_blind(url, dest, stall=30):
                     f.write(b)
                     wrote += len(b)
                     now = time.time()
-                    if now - last >= 2:
-                        last = now
+                    if now - last_byte > stall:
+                        raise TimeoutError("假死")
+                    last_byte = now
+                    if now - last_report >= 2:
+                        last_report = now
                         sp = wrote / 1048576 / max(0.2, now - t0)
                         log(f"[{now-t0:6.1f}s] <流式> {human(wrote)}  {sp:5.2f} MB/s")
-                    if now - last > stall:
-                        raise TimeoutError("假死")
             if total and wrote != total:
                 raise IOError(f"大小不符 {wrote}/{total}")
         log(f"[dl2] 流式下完 {human(wrote)}，用时 {time.time()-t0:.1f}s")
@@ -951,7 +983,7 @@ def download_single(url, info, dest, retries, stall):
             offset = os.path.getsize(dest) if os.path.exists(dest) else 0
             conn = open_conn(scheme, host, port)
             # 没有 Content-Length 的响应靠连接关闭判断结束，所以强制 Connection: close
-            headers = {"User-Agent": UA, "Accept-Encoding": "identity", "Connection": "close"}
+            headers = request_headers({"Connection": "close"})
             if offset:
                 headers["Range"] = f"bytes={offset}-"
             conn.request("GET", path, headers=headers)
@@ -998,6 +1030,29 @@ def sha256_of(path):
         for b in iter(lambda: f.read(1 << 20), b""):
             h.update(b)
     return h.hexdigest()
+
+
+def check_download(path, expected_size, want_sha, url, name, auto_checksum=True):
+    """校验已下好的 part；返回 (want_sha, code)，code 0=通过，2=大小/哈希不对。"""
+    size = os.path.getsize(path)
+    if expected_size and size != expected_size:
+        log(f"[!] 大小不对：{size} / {expected_size}")
+        return want_sha, 2
+    if not want_sha and auto_checksum:
+        try:
+            found, src = find_checksum(url, name)
+        except Exception:
+            found, src = None, None
+        if found:
+            log(f"[dl2] 自动找到官方校验文件（{src.split('/')[-1]}），开始比对")
+            want_sha = found
+    if want_sha:
+        got = sha256_of(path)
+        if got != want_sha:
+            log(f"[!] 哈希不对：\n  期望 {want_sha}\n  实得 {got}")
+            return want_sha, 2
+        log(f"[dl2] sha256 校验通过：{got}")
+    return want_sha, 0
 
 
 def candidates(url, use_mirror=True):
@@ -1077,17 +1132,41 @@ def run_video(url, outdir, opts):
 
 def main():
     argv = sys.argv[1:]
-    pos, opts, mirrors = [], {}, []
+    pos, opts, mirrors, header_args = [], {}, [], []
     for a in argv:
         if a.startswith("--"):
             k, _, v = a[2:].partition("=")
             if k in ("mirror", "source"):
                 if v:
                     mirrors.append(v)
+            elif k == "header":
+                header_args.append(v)
             else:
                 opts[k] = v if v else "1"
         else:
             pos.append(a)
+    global CUSTOM_HEADERS
+    CUSTOM_HEADERS = {}
+    if opts.get("headers-file"):
+        try:
+            with open(opts["headers-file"], encoding="utf-8") as f:
+                raw_headers = json.load(f)
+            if not isinstance(raw_headers, dict):
+                raise ValueError("not a JSON object")
+            CUSTOM_HEADERS.update({str(k): str(v) for k, v in raw_headers.items()})
+        except (OSError, ValueError) as e:
+            log(f"[dl2] 读取请求头文件失败：{type(e).__name__}: {e}")
+            return 1
+    for h in header_args:
+        if ":" not in h:
+            log("[dl2] --header 要写成 \"Name: value\"")
+            return 1
+        k, v = h.split(":", 1)
+        CUSTOM_HEADERS[k.strip()] = v.strip()
+    for k, v in CUSTOM_HEADERS.items():
+        if not k or any(c in k for c in "\r\n:") or any(c in v for c in "\r\n"):
+            log("[dl2] 请求头里有非法换行或空名称")
+            return 1
     if not pos:
         print(__doc__)
         return 1
@@ -1193,11 +1272,31 @@ def main():
             log(f"[dl2] {urllib.parse.urlsplit(u).hostname} 不通：{type(got).__name__}: {str(got)[:60]}")
     if not probed:
         log("[dl2] 探测都没成，改走流式兜底（没有大小就做不了续传）")
+        for p in (part, state_path):
+            try:
+                os.remove(p)       # 盲下不能续传，旧状态不能留着和它混用
+            except OSError:
+                pass
         if download_blind(url, part) and os.path.exists(part):
+            want_sha, rc = check_download(part, 0, want_sha, url, name, "no-checksum" not in opts)
+            if rc:
+                try:
+                    os.remove(part)
+                except OSError:
+                    pass
+                return rc
             os.replace(part, dest)
             size = os.path.getsize(dest)
-            log(json.dumps({"ok": True, "engine": "dl2-blind", "path": dest,
-                            "bytes": size}, ensure_ascii=False))
+            el = time.time() - t_all
+            write_status(size, size, size / 1048576 / max(0.1, el), 0, conns, "done")
+            log_download({"ts": time.strftime("%Y-%m-%d %H:%M:%S"), "ok": True, "url": url,
+                          "path": dest, "bytes": size, "seconds": round(el, 1),
+                          "mbps": round(size / 1048576 / max(0.1, el), 2),
+                          "sources": [], "sha256": want_sha or ""})
+            log(json.dumps({"ok": True, "engine": "dl2-blind", "path": dest, "bytes": size,
+                            "seconds": round(el, 1),
+                            "mbps": round(size / 1048576 / max(0.1, el), 2)},
+                           ensure_ascii=False))
             return 0
         log("[dl2] 所有地址都连不上，放弃。")
         return 1
@@ -1256,7 +1355,8 @@ def main():
     STATUS["sources"] = [s["label"] for s in sources]
 
     free = free_space(outdir)
-    if info["size"] and free and free < info["size"] * 1.02 + 64 * 1024 * 1024:
+    resuming = os.path.exists(state_path) or os.path.exists(part)
+    if not resuming and info["size"] and free and free < info["size"] * 1.02 + 64 * 1024 * 1024:
         log(f"[!] 空间不够：要 {human(info['size'])}，{outdir} 只剩 {human(free)}，不下了")
         return 1
 
@@ -1269,7 +1369,7 @@ def main():
         seg_mb = max(0.25, min(2.0, info["size"] / 1048576 / (conns * 4)))
         log(f"[dl2] 段自动 {seg_mb:g}MB（{conns} 连接，避免尾巴空转）")
     # 就算只探到一个源，只要还有备选地址，也走多源那套——它能在半路把后补源拉进来
-    if info["size"] > 1024 * 1024 and (len(sources) >= 2 or extra):
+    if info["ranges"] and info["size"] > 1024 * 1024 and (len(sources) >= 2 or extra):
         if "seg" not in opts:
             seg_mb = 0.5   # 小段：慢源拿一段不会拖住整体
             log("[dl2] 段自动改成 0.5MB（慢源不会拖住快源）")
@@ -1282,6 +1382,9 @@ def main():
         if not ok and not os.path.exists(state_path):
             log("[dl2] 多源没成，退回单源")
             ok = download_ranged(used_url, info, part, conns, seg_mb, retries, stall, etag=etag)
+            if not ok and not os.path.exists(state_path):
+                log("[dl2] 多连接没成，改用单连接")
+                ok = download_single(used_url, info, part, retries, stall)
     elif info["ranges"] and info["size"] > 1024 * 1024:
         try:
             ok = download_ranged(used_url, info, part, conns, seg_mb, retries, stall, etag=etag)
@@ -1305,27 +1408,20 @@ def main():
         log_download({"ts": time.strftime("%Y-%m-%d %H:%M:%S"), "ok": False,
                       "url": used_url, "path": dest, "bytes": info["size"]})
         return 1
-    if os.path.exists(part):
-        os.replace(part, dest)     # 下完才改成正式文件名
-    size = os.path.getsize(dest)
-    if info["size"] and size != info["size"]:
-        log(f"[!] 大小不对：{size} / {info['size']}")
-        return 2
+    if not os.path.exists(part):
+        log("[dl2] 下载文件不存在，放弃")
+        return 1
+    size = os.path.getsize(part)
     src_names = [s["label"] for s in sources]
-    if not want_sha and "no-checksum" not in opts:
+    want_sha, rc = check_download(part, info["size"], want_sha, used_url, name,
+                                  "no-checksum" not in opts)
+    if rc:
         try:
-            found, src = find_checksum(used_url, name)
-        except Exception:
-            found, src = None, None
-        if found:
-            log(f"[dl2] 自动找到官方校验文件（{src.split('/')[-1]}），开始比对")
-            want_sha = found
-    if want_sha:
-        got = sha256_of(dest)
-        if got != want_sha:
-            log(f"[!] 哈希不对：\n  期望 {want_sha}\n  实得 {got}")
-            return 2
-        log(f"[dl2] sha256 校验通过：{got}")
+            os.remove(part)
+        except OSError:
+            pass
+        return rc
+    os.replace(part, dest)     # 全部校验通过才改成正式文件名
     el = time.time() - t_all
     write_status(size, size, size / 1048576 / max(0.1, el), 0, conns, "done")
     log_download({"ts": time.strftime("%Y-%m-%d %H:%M:%S"), "ok": True, "url": used_url,

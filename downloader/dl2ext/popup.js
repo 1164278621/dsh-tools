@@ -1,0 +1,90 @@
+const API = (self.DL2_CONFIG && self.DL2_CONFIG.api) || "http://127.0.0.1:8765";
+const TOKEN = (self.DL2_CONFIG && self.DL2_CONFIG.token) || "";
+const $ = (id) => document.getElementById(id);
+
+function human(n) {
+  n = Number(n || 0);
+  const u = ["B", "KB", "MB", "GB", "TB"];
+  let i = 0;
+  while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+  return (i ? n.toFixed(1) : n.toFixed(0)) + " " + u[i];
+}
+function eta(sec) {
+  if (sec == null) return "";
+  sec = Math.max(0, Math.round(sec));
+  return sec < 60 ? sec + " 秒" : Math.floor(sec / 60) + " 分 " + (sec % 60) + " 秒";
+}
+function taskCard(t) {
+  const card = document.createElement("div"); card.className = "card";
+  const row = document.createElement("div"); row.className = "row";
+  const name = document.createElement("div"); name.className = "name"; name.textContent = t.name || "下载"; name.title = t.name || "";
+  const pct = document.createElement("div"); pct.className = "pct";
+  pct.textContent = t.state === "failed" ? "失败" : Math.round(t.pct || 0) + "%";
+  if (t.state === "done") pct.style.color = "var(--ok)";
+  if (t.state === "failed") pct.style.color = "var(--bad)";
+  row.append(name, pct);
+  const track = document.createElement("div"); track.className = "track";
+  const bar = document.createElement("div"); bar.className = "bar" + (t.state === "done" ? " done" : t.state === "failed" ? " bad" : "");
+  bar.style.width = (t.state === "failed" ? 100 : Math.max(0, Math.min(100, t.pct || 0))) + "%";
+  track.append(bar);
+  const meta = document.createElement("div"); meta.className = "meta";
+  const left = document.createElement("span");
+  const right = document.createElement("span");
+  if (t.state === "running") {
+    left.textContent = human(t.done) + " / " + (t.total ? human(t.total) : "…");
+    right.textContent = (t.speed || 0).toFixed(2) + " MB/s" + (t.eta != null ? " · 剩 " + eta(t.eta) : "");
+  } else if (t.state === "queued") { left.textContent = "排队中"; }
+  else if (t.state === "done") { left.textContent = "已完成 · " + human(t.total || t.done); right.textContent = t.sources && t.sources.length ? t.sources[0] : ""; }
+  else { left.textContent = "失败"; right.textContent = t.error || ""; }
+  meta.append(left, right); card.append(row, track, meta);
+  return card;
+}
+async function request(path, opts = {}) {
+  const r = await fetch(API + path, { ...opts, cache: "no-store", headers: { "Content-Type": "application/json", "X-DL2-Token": TOKEN, "X-DL2-Client": "dl2-extension", ...(opts.headers || {}) } });
+  if (!r.ok) throw new Error("HTTP " + r.status);
+  return r.json();
+}
+let busy = false;
+async function refresh() {
+  if (busy) return; busy = true;
+  try {
+    const s = await request("/api/status");
+    document.body.classList.remove("offline");
+    $("state").textContent = "Edge 接管已开启";
+    const active = s.items.filter(x => x.state === "running" || x.state === "queued");
+    const recent = s.items.filter(x => x.state === "done" || x.state === "failed").slice(-2);
+    const show = active.length ? active.slice(0, 3) : recent.slice(-2);
+    const list = $("tasks"); list.replaceChildren();
+    if (!show.length) {
+      const e = document.createElement("div"); e.className = "card empty";
+      const b = document.createElement("b"); b.textContent = "现在没有下载任务";
+      e.append(b, "在 Edge 里点下载，会自动交给 dl2");
+      list.append(e);
+    } else {
+      for (const t of show) list.append(taskCard(t));
+      if (active.length > 3) {
+        const m = document.createElement("div"); m.className = "sub"; m.style.textAlign = "center";
+        m.textContent = "还有 " + (active.length - 3) + " 个任务…"; list.append(m);
+      }
+    }
+    $("sub").textContent = active.length ? `共 ${active.length} 个任务 · 合计 ${(s.total_speed || 0).toFixed(2)} MB/s` : "空闲 · 随时接管下载";
+    $("pill").textContent = active.length ? Math.round(s.overall.pct || 0) + "%" : (show.length ? "已完成" : "空闲");
+    $("err").textContent = "";
+  } catch {
+    document.body.classList.add("offline");
+    $("state").textContent = "dl2 后台未运行";
+    $("sub").textContent = "连接失败";
+    $("pill").textContent = "离线";
+    $("err").textContent = "先运行 tools\\dl2助手.cmd，浏览器下载才会转给 dl2。";
+    const list = $("tasks"); list.replaceChildren();
+    const e = document.createElement("div"); e.className = "card empty";
+    const b = document.createElement("b"); b.textContent = "下载助手没有启动";
+    e.append(b, "启动后，Edge 默认下载会自动交给 dl2。");
+    list.append(e);
+  } finally { busy = false; }
+}
+$("panelBtn").addEventListener("click", async () => {
+  try { await request("/api/show", { method: "POST", body: "{}" }); window.close(); }
+  catch (e) { $("err").textContent = "打不开桌面面板：" + e.message; }
+});
+refresh(); setInterval(refresh, 700);
