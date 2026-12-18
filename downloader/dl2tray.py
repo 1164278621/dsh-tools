@@ -359,7 +359,8 @@ class TrayUI:
             H = _s(190)
         else:
             n = len(items)
-            H = _s(10) + n * card_h + max(0, n - 1) * gap + _s(10)
+            content_h = n * card_h + max(0, n - 1) * gap
+            H = max(_s(190), content_h + _s(20))
         img = Image.new("RGB", (W, H), KEY_RGB)
         d = ImageDraw.Draw(img)
         d.rounded_rectangle((0, 0, W - 1, H - 1), radius=_s(11), fill=pal["bg"],
@@ -370,7 +371,8 @@ class TrayUI:
             d.text((W // 2, H // 2), "没有下载任务", font=_font("msyh", 11.5, True),
                    fill=pal["fg"], anchor="mm")
         else:
-            y = _s(10)
+            content_h = len(items) * card_h + max(0, len(items) - 1) * gap
+            y = max(_s(10), (H - content_h) // 2)
             for task in items:
                 self._draw_task(d, pad, y, W - 2 * pad, task, pal)
                 y += card_h + gap
