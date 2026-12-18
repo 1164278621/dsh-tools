@@ -25,9 +25,9 @@ from PIL import Image, ImageDraw, ImageFont, ImageTk
 import pystray
 
 FONT_DIR = Path(r"C:\Windows\Fonts")
-LIGHT = {"bg": "#0d1c37", "card": "#172b4d", "border": "#2d486f", "fg": "#f5f9ff",
-         "dim": "#9cb2d4", "accent": "#62d8ff", "accent_soft": "#204574",
-         "track": "#2a456b", "ok": "#65e5b6", "ok_soft": "#123d3c", "bad": "#ff8798"}
+LIGHT = {"bg": "#f7f7f7", "card": "#ffffff", "border": "#d8d8d8", "fg": "#1b1b1b",
+         "dim": "#686868", "accent": "#0067c0", "accent_soft": "#e6f1fc",
+         "track": "#e0e0e0", "ok": "#0e7a3a", "ok_soft": "#e8f5ec", "bad": "#c42b1c"}
 DARK = dict(LIGHT)
 KEY = "#010203"       # wm_attributes -transparentcolor：窗口外沿变透明
 KEY_RGB = (1, 2, 3)
@@ -141,7 +141,7 @@ def _open_details(port=8765):
 
 
 class TrayUI:
-    W = 388
+    W = 216
 
     def __init__(self, manager, token, port):
         self.manager = manager
@@ -274,137 +274,95 @@ class TrayUI:
         return recent[-2:], 0, "recent" if recent else "empty"
 
     def _draw_button(self, draw, text, right, y, pal, action, tid, danger=False):
-        f = _font("msyh", 9.2)
+        f = _font("msyh", 8.5)
         tw = draw.textlength(text, font=f)
-        bw, bh = int(tw + _s(14)), _s(20)
+        bw, bh = int(tw + _s(11)), _s(18)
         x0 = int(right - bw)
-        fill = pal["accent_soft"]
-        fg = pal["accent"]
-        if danger:
-            fill, fg = pal["track"], pal["dim"]
-        draw.rounded_rectangle((x0, y, x0 + bw, y + bh), radius=_s(7), fill=fill)
+        fill, fg = (pal["track"], pal["dim"]) if danger else (pal["accent_soft"], pal["accent"])
+        draw.rounded_rectangle((x0, y, x0 + bw, y + bh), radius=_s(6), fill=fill)
         draw.text((x0 + bw / 2, y + _s(2)), text, font=f, fill=fg, anchor="ma")
         self.hit[(action, tid)] = (x0, y, x0 + bw, y + bh)
         return x0
 
-    def _draw_task(self, draw, x, y, w, task, pal, is_last=False):
-        h = _s(78)
-        draw.rounded_rectangle((x, y, x + w, y + h), radius=_s(13), fill=pal["card"],
+    def _draw_task(self, draw, x, y, w, task, pal):
+        h = _s(88)
+        draw.rounded_rectangle((x, y, x + w, y + h), radius=_s(12), fill=pal["card"],
                                outline=pal["border"], width=max(1, _s(1)))
-        pad = _s(14)
-        fname = _font("msyh", 13.5, True)
-        fnum = _font("msyh", 12)
-        fmeta = _font("msyh", 9.5)
+        pad = _s(11)
+        fname = _font("msyh", 11.2, True)
+        fnum = _font("msyh", 10.5, True)
+        fmeta = _font("msyh", 8.6)
         state = task["state"]
         pct = float(task.get("pct") or 0)
-        is_done = state == "done"
-        is_fail = state == "failed"
-        is_paused = state == "paused"
+        is_done, is_fail, is_paused = state == "done", state == "failed", state == "paused"
         accent = pal["ok"] if is_done else pal["bad"] if is_fail else pal["dim"] if is_paused else pal["accent"]
-        # 右上角：百分比/状态 + 小按钮（继续、暂停、重试、取消）
         right_edge = x + w - pad
         pct_txt = "失败" if is_fail else ("排队" if state == "queued" else f"{pct:.0f}%")
-        draw.text((right_edge, y + _s(11)), pct_txt, font=fnum, fill=accent, anchor="ra")
-        controls_left = right_edge - int(draw.textlength(pct_txt, font=fnum)) - _s(7)
-        if state == "running":
-            for text, act, danger in (("暂停", "pause", False), ("取消", "cancel", True)):
-                controls_left = self._draw_button(draw, text, controls_left, y + _s(7), pal, act,
-                                                 task["id"], danger) - _s(5)
-        elif state == "queued":
-            controls_left = self._draw_button(draw, "取消", controls_left, y + _s(7), pal,
-                                              "cancel", task["id"], True) - _s(5)
-        elif is_paused:
-            for text, act, danger in (("继续", "resume", False), ("取消", "cancel", True)):
-                controls_left = self._draw_button(draw, text, controls_left, y + _s(7), pal, act,
-                                                 task["id"], danger) - _s(5)
-        elif is_fail:
-            for text, act, danger in (("重试", "resume", False), ("取消", "cancel", True)):
-                controls_left = self._draw_button(draw, text, controls_left, y + _s(7), pal, act,
-                                                 task["id"], danger) - _s(5)
-        title = task.get("name") or "download"
-        title = _fit(title, fname, max(_s(40), controls_left - x - pad - _s(5)))
-        draw.text((x + pad, y + _s(10)), title, font=fname, fill=pal["fg"])
-
-        # 进度轨道
-        bx, by, bw, bh = x + pad, y + _s(39), w - 2 * pad, _s(6)
+        draw.text((right_edge, y + _s(9)), pct_txt, font=fnum, fill=accent, anchor="ra")
+        title = _fit(task.get("name") or "download", fname,
+                     w - 2 * pad - int(draw.textlength(pct_txt, font=fnum)) - _s(7))
+        draw.text((x + pad, y + _s(8)), title, font=fname, fill=pal["fg"])
+        bx, by, bw, bh = x + pad, y + _s(31), w - 2 * pad, _s(4)
         draw.rounded_rectangle((bx, by, bx + bw, by + bh), radius=bh // 2, fill=pal["track"])
-        if is_fail:
-            fillw = bw
-        else:
-            fillw = int(bw * max(0.0, min(1.0, pct / 100.0)))
+        fillw = bw if is_fail else int(bw * max(0.0, min(1.0, pct / 100.0)))
         if fillw > 0:
-            draw.rounded_rectangle((bx, by, bx + max(fillw, bh), by + bh),
-                                   radius=bh // 2, fill=accent)
+            draw.rounded_rectangle((bx, by, bx + max(fillw, bh), by + bh), radius=bh // 2, fill=accent)
+        # 信息行：左文字，右小按钮（暂停/继续/重试/取消）
+        bottom_y = y + _s(57)
+        actions = []
         if state == "running":
-            speed = float(task.get("speed") or 0)
-            total, done = task.get("total") or 0, task.get("done") or 0
-            left = f"{human(done)} / {human(total)}" if total else "正在获取大小…"
-            tail = []
-            if speed > 0.005:
-                tail.append(f"{speed:.2f} MB/s")
+            tail = f"{human(task.get('done'))} / {human(task.get('total'))}"
             if task.get("eta") is not None:
-                tail.append("剩 " + eta_text(task["eta"]))
-            if task.get("conns_total"):
-                tail.append(f"{task.get('conns', 0)} 连接")
-            right_txt = " · ".join(tail)
-            draw.text((bx, y + _s(53)), left, font=fmeta, fill=pal["dim"])
-            if right_txt:
-                draw.text((bx + bw, y + _s(53)), right_txt, font=fmeta,
-                          fill=pal["dim"], anchor="ra")
+                tail += " · " + eta_text(task["eta"])
+            actions = [("暂停", "pause", False), ("取消", "cancel", True)]
         elif state == "queued":
-            draw.text((bx, y + _s(53)), "排队中 · 马上交给下载引擎", font=fmeta, fill=pal["dim"])
+            tail = "排队中，马上开始"
+            actions = [("取消", "cancel", True)]
         elif is_paused:
-            txt = f"已暂停 · {human(task.get('done'))} / {human(task.get('total'))}"
-            draw.text((bx, y + _s(53)), txt, font=fmeta, fill=pal["dim"])
+            tail = "已暂停 · " + human(task.get("done"))
+            actions = [("继续", "resume", False), ("取消", "cancel", True)]
+        elif is_fail:
+            tail = task.get("error") or "下载失败"
+            actions = [("重试", "resume", False), ("取消", "cancel", True)]
         elif is_done:
             secs = max(0.1, (task.get("ended") or 0) - (task.get("started") or 0))
-            txt = f"已完成 · {human(task.get('total') or task.get('done'))} · {secs:.1f} 秒"
-            draw.text((bx, y + _s(53)), txt, font=fmeta, fill=pal["ok"])
+            tail = f"已完成 · {human(task.get('total') or task.get('done'))} · {secs:.1f} 秒"
         else:
-            err = _fit(task.get("error") or "下载失败", fmeta, bw)
-            draw.text((bx, y + _s(53)), err, font=fmeta, fill=pal["bad"])
+            tail = "已取消"
+        right_cursor = right_edge
+        for text, action, danger in reversed(actions):
+            # reversed 后先画最右，仍保持主要动作在左、取消在最右
+            right_cursor = self._draw_button(draw, text, right_cursor, bottom_y - _s(1), pal,
+                                             action, task["id"], danger) - _s(4)
+        avail = max(_s(30), right_cursor - bx - _s(4))
+        draw.text((bx, bottom_y + _s(1)), _fit(tail, fmeta, avail), font=fmeta,
+                  fill=pal["bad"] if is_fail else pal["dim"])
 
     def _render(self, snap):
         pal = self.palette
         connected = bool(snap.get("browser_connected"))
         items, more, mode = self._items_to_show(snap)
         W = _s(self.W)
-        pad = _s(18)
-        header_h = _s(88)
-        top = _s(86)
-        card_h = _s(78)
-        gap = _s(10)
-        footer_h = _s(58)
+        pad = _s(13)
+        header_h = _s(62)
+        top = _s(62)
+        card_h = _s(88)
+        gap = _s(8)
+        footer_h = _s(42)
         n = len(items)
-        extra = _s(24) if more else 0
-        body_h = max(_s(134) if mode == "empty" else 0, n * (card_h + gap) - (gap if n else 0)) + extra
-        H = header_h + body_h + footer_h
-        # 深蓝渐变底卡，圆角外保持 KEY 透明
-        grad = Image.new("RGB", (W, H), pal["bg"])
-        gd = ImageDraw.Draw(grad)
-        c1, c2 = (10, 20, 43), (19, 45, 84)
-        for yy in range(H):
-            t = yy / max(1, H - 1)
-            gd.line((0, yy, W, yy), fill=(int(c1[0] + (c2[0] - c1[0]) * t), int(c1[1] + (c2[1] - c1[1]) * t), int(c1[2] + (c2[2] - c1[2]) * t)))
-        gd.ellipse((W - _s(145), -_s(58), W + _s(48), _s(135)), fill=(24, 54, 99))
-        gd.ellipse((W - _s(94), _s(30), W + _s(42), _s(166)), fill=(28, 73, 122))
-        gd.ellipse((-_s(80), H - _s(96), _s(95), H + _s(42)), fill=(15, 39, 74))
-        mask = Image.new("L", (W, H), 0)
-        ImageDraw.Draw(mask).rounded_rectangle((0, 0, W - 1, H - 1), radius=_s(24), fill=255)
+        extra = _s(18) if more else 0
+        body_h = max(_s(96) if mode == "empty" else 0, n * (card_h + gap) - (gap if n else 0)) + extra
+        H = max(_s(188), header_h + body_h + footer_h)
         img = Image.new("RGB", (W, H), KEY_RGB)
-        img.paste(grad, (0, 0), mask)
         d = ImageDraw.Draw(img)
-        d.rounded_rectangle((0, 0, W - 1, H - 1), radius=_s(24), outline="#2a4269", width=max(1, _s(1)))
-        # 顶部品牌区
-        bx, by, bs = pad, _s(18), _s(34)
-        d.rounded_rectangle((bx - _s(3), by - _s(3), bx + bs + _s(3), by + bs + _s(3)), radius=_s(12), fill="#173b68")
-        d.rounded_rectangle((bx, by, bx + bs, by + bs), radius=_s(10), fill="#2f8fff")
-        cx, cy = bx + bs // 2, by + bs // 2
-        d.polygon([(cx, cy + _s(10)), (cx + _s(8.5), cy - _s(1)), (cx + _s(3.2), cy - _s(1)),
-                   (cx + _s(3.2), cy - _s(10)), (cx - _s(3.2), cy - _s(10)),
-                   (cx - _s(3.2), cy - _s(1)), (cx - _s(8.5), cy - _s(1))], fill="#ffffff")
-        d.ellipse((bx + bs - _s(9), by - _s(2), bx + bs + _s(1), by + _s(8)), fill="#62e4ff")
-        d.text((pad + _s(46), _s(13)), "dl2 下载", font=_font("msyh", 18, True), fill=pal["fg"])
+        # 白色 Fluent 浮窗：贴边浅灰细线、10px 圆角（Twinkle Tray 的 flyout 宽 216px）
+        d.rounded_rectangle((0, 0, W - 1, H - 1), radius=_s(11), fill=pal["bg"],
+                            outline="#bcbcbc", width=max(1, _s(1)))
+        # 顶栏
+        ix, iy, isz = pad, _s(13), _s(25)
+        d.rounded_rectangle((ix, iy, ix + isz, iy + isz), radius=_s(7), fill=pal["accent"])
+        d.text((ix + isz // 2, iy + isz // 2 - _s(1)), "↓", font=_font("msyh", 17, True), fill="#ffffff", anchor="mm")
+        d.text((pad + _s(34), _s(9)), "dl2 下载", font=_font("msyh", 14.5, True), fill=pal["fg"])
         speed = float(snap.get("total_speed") or 0)
         n_active = snap.get("active", 0) + snap.get("queued", 0) + snap.get("paused", 0) + snap.get("failed", 0)
         if not n_active:
@@ -415,45 +373,35 @@ class TrayUI:
             sub = f"{snap.get('paused')} 个任务已暂停"
         else:
             sub = f"{n_active} 个任务 · 当前无下载"
-        d.text((pad + _s(47), _s(43)), sub, font=_font("msyh", 9.2), fill=pal["dim"])
-        self.hit = {"close": (_s(326), _s(12), _s(370), _s(50))}
-        d.text((_s(359), _s(17)), "×", font=_font("msyh", 18), fill="#a9bddb", anchor="ra")
-
+        d.text((pad + _s(35), _s(32)), sub, font=_font("msyh", 8.2), fill=pal["dim"])
+        self.hit = {"close": (W - _s(43), _s(5), W - _s(2), _s(42))}
+        d.text((W - _s(13), _s(11)), "×", font=_font("msyh", 15.5), fill="#666666", anchor="ra")
         y = top
         self.last_regions = []
         for task in items:
             self._draw_task(d, pad, y, W - 2 * pad, task, pal)
             y += card_h + gap
         if more:
-            d.text((W // 2, y + _s(2)), f"还有 {more} 个任务在排队…",
-                   font=_font("msyh", 9.5), fill=pal["dim"], anchor="mt")
+            d.text((W // 2, y + _s(1)), f"还有 {more} 个任务在排队…", font=_font("msyh", 8.2),
+                   fill=pal["dim"], anchor="mt")
             y += extra
         if mode == "empty":
-            ecx, ecy = W // 2, top + _s(30)
-            d.ellipse((ecx - _s(29), ecy - _s(29), ecx + _s(29), ecy + _s(29)), fill="#15345e")
-            d.ellipse((ecx - _s(24), ecy - _s(24), ecx + _s(24), ecy + _s(24)), outline="#366397", width=max(1, _s(1)))
-            d.rounded_rectangle((ecx - _s(3), ecy - _s(12), ecx + _s(3), ecy + _s(6)), radius=_s(3), fill="#72dfff")
-            d.polygon([(ecx - _s(9), ecy + _s(2)), (ecx + _s(9), ecy + _s(2)), (ecx, ecy + _s(12))], fill="#72dfff")
-            d.text((W // 2, top + _s(68)), "现在没有下载任务", font=_font("msyh", 14, True),
+            ecx, ecy = W // 2, top + _s(21)
+            d.ellipse((ecx - _s(20), ecy - _s(20), ecx + _s(20), ecy + _s(20)), fill="#e3f0fd")
+            d.text((ecx, ecy - _s(1)), "↓", font=_font("msyh", 22, True), fill=pal["accent"], anchor="mm")
+            d.text((W // 2, top + _s(48)), "现在没有下载任务", font=_font("msyh", 11.5, True),
                    fill=pal["fg"], anchor="mt")
-            hint = "在 Edge 里点下载，会自动交给 dl2" if connected else "Edge 插件未连接，请在扩展页加载 dl2ext"
-            d.text((W // 2, top + _s(94)), hint, font=_font("msyh", 9.5),
-                   fill=pal["dim"], anchor="mt")
-
-        # 底部状态条 + 进入管理台的小胶囊
+            hint = "在 Edge 里点下载，会自动交给 dl2" if connected else "Edge 未连接，请加载 dl2ext"
+            d.text((W // 2, top + _s(68)), hint, font=_font("msyh", 8.2), fill=pal["dim"], anchor="mt")
         fy = H - footer_h
-        d.line((pad, fy, W - pad, fy), fill="#2b4266", width=max(1, _s(1)))
-        dot_x, dot_y = pad + _s(4), fy + _s(29)
-        d.ellipse((dot_x - _s(5), dot_y - _s(5), dot_x + _s(5), dot_y + _s(5)), fill="#123c48" if connected else "#3d3441")
-        d.ellipse((dot_x - _s(2.2), dot_y - _s(2.2), dot_x + _s(2.2), dot_y + _s(2.2)), fill=pal["ok"] if connected else pal["bad"])
-        d.text((pad + _s(15), fy + _s(19)), "Edge 已接管" if connected else "Edge 未连接",
-               font=_font("msyh", 10), fill="#deecff")
-        bw = _s(118)
-        pill = (W - pad - bw, fy + _s(14), W - pad, fy + _s(42))
-        d.rounded_rectangle(pill, radius=_s(14), fill="#1b3d6c", outline="#3a6396", width=max(1, _s(1)))
-        d.text((W - pad - bw // 2, fy + _s(19)), "下载管理台 ↗", font=_font("msyh", 9.6, True), fill="#8de4ff", anchor="mt")
-        self.hit["details"] = (pill[0] - _s(2), pill[1] - _s(4), pill[2] + _s(2), pill[3] + _s(4))
-
+        d.line((pad, fy, W - pad, fy), fill=pal["border"], width=max(1, _s(1)))
+        dot_x, dot_y = pad + _s(3), fy + _s(21)
+        d.ellipse((dot_x - _s(3.5), dot_y - _s(3.5), dot_x + _s(3.5), dot_y + _s(3.5)),
+                  fill="#12965d" if connected else "#aaaaaa")
+        d.text((pad + _s(11), fy + _s(13)), "Edge 已接管" if connected else "Edge 未连接",
+               font=_font("msyh", 9), fill=pal["fg"])
+        self.hit["details"] = (W - pad - _s(74), fy + _s(5), W - pad + _s(3), fy + _s(36))
+        d.text((W - pad, fy + _s(13)), "管理台 ↗", font=_font("msyh", 9, True), fill=pal["accent"], anchor="ra")
         self._last_h = H
         self.photo = ImageTk.PhotoImage(img)
         self.canvas.configure(width=W, height=H)
