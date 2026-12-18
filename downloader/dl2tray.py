@@ -315,6 +315,22 @@ class TrayUI:
         self.hit[(action, tid)] = (x0, y, x0 + bw, y + bh)
         return x0
 
+    def _draw_thread_marks(self, draw, bx, by, bw, bh, task, state):
+        """IDM 式多线程分界：进度条上标出每个连接的区段起点。"""
+        if state not in ("running", "paused"):
+            return
+        try:
+            n = int(task.get("conns_total") or task.get("conns") or 0)
+        except (TypeError, ValueError):
+            return
+        if n <= 1:
+            return
+        color = "#e5486b"
+        lw = max(1, _s(2))
+        for i in range(1, min(n, 32)):
+            mx = bx + int(bw * i / n)
+            draw.rectangle((mx, by - _s(2), mx + lw - 1, by + bh + _s(2)), fill=color)
+
     def _draw_task(self, draw, x, y, w, task, pal):
         h = _s(98)
         hovered = task.get("id") == getattr(self, "hovered_id", None)
@@ -339,6 +355,7 @@ class TrayUI:
         fillw = bw if is_fail else int(bw * max(0.0, min(1.0, pct / 100.0)))
         if fillw > 0:
             draw.rounded_rectangle((bx, by, bx + max(fillw, bh), by + bh), radius=bh // 2, fill=accent)
+        self._draw_thread_marks(draw, bx, by, bw, bh, task, state)
         # 信息行：左文字，右小按钮（暂停/继续/重试/取消）
         bottom_y = y + _s(66)
         actions = []
@@ -393,6 +410,7 @@ class TrayUI:
         fillw = bw if is_fail else int(bw * max(0.0, min(1.0, pct / 100.0)))
         if fillw > 0:
             draw.rounded_rectangle((bx, by, bx + max(fillw, bh), by + bh), radius=bh // 2, fill=accent)
+        self._draw_thread_marks(draw, bx, by, bw, bh, task, state)
         fmeta, fsmall, fvalue = _font("msyh", 10.2), _font("msyh", 9.2), _font("msyh", 12.2, True)
         label = {"running": "正在下载", "queued": "排队等待", "paused": "已暂停", "done": "已完成",
                  "failed": "下载失败", "duplicate": "发现重复文件"}.get(state, state)
