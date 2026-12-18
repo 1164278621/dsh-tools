@@ -305,12 +305,12 @@ class TrayUI:
         return recent[-2:], 0, "recent" if recent else "empty"
 
     def _draw_button(self, draw, text, right, y, pal, action, tid, danger=False):
-        f = _font("msyh", 10)
+        f = _font("msyh", 12)
         tw = draw.textlength(text, font=f)
-        bw, bh = int(tw + _s(18)), _s(22)
+        bw, bh = int(tw + _s(24)), _s(30)
         x0 = int(right - bw)
         fill, fg = (pal["track"], pal["dim"]) if danger else (pal["accent_soft"], pal["accent"])
-        draw.rounded_rectangle((x0, y, x0 + bw, y + bh), radius=_s(8), fill=fill)
+        draw.rounded_rectangle((x0, y, x0 + bw, y + bh), radius=_s(10), fill=fill)
         draw.text((x0 + bw / 2, y + bh / 2 - _s(1)), text, font=f, fill=fg, anchor="mm")
         self.hit[(action, tid)] = (x0, y, x0 + bw, y + bh)
         return x0
@@ -365,7 +365,7 @@ class TrayUI:
         if hovered:
             for text, action, danger in reversed(actions):
                 # reversed 后先画最右，仍保持主要动作在左、取消在最右
-                right_cursor = self._draw_button(draw, text, right_cursor, bottom_y - _s(2), pal,
+                right_cursor = self._draw_button(draw, text, right_cursor, bottom_y - _s(4), pal,
                                                  action, task["id"], danger) - _s(6)
         avail = max(_s(30), right_cursor - bx - _s(4))
         draw.text((bx, bottom_y + _s(1)), _fit(tail, fmeta, avail), font=fmeta,
@@ -437,16 +437,16 @@ class TrayUI:
         elif is_fail:
             actions = [("保留", "keep", False), ("删除", "cancel", True)] if state == "duplicate" else [("重试", "resume", False), ("取消", "cancel", True)]
         cursor = right_edge
-        bf = _font("msyh", 10.2, True)
+        bf = _font("msyh", 12, True)
         if hovered:
             for text, action, danger in actions:
                 tw = draw.textlength(text, font=bf)
-                bw2, bh2 = int(tw + _s(28)), _s(28)
+                bw2, bh2 = int(tw + _s(28)), _s(34)
                 x0 = int(cursor - bw2)
                 y0 = y + _s(132)
                 fill, fg = (pal["track"], "#555555") if danger else (pal["accent_soft"], "#145fbf")
-                draw.rounded_rectangle((x0, y0, x0 + bw2, y0 + bh2), radius=_s(8), fill=fill)
-                draw.text((x0 + bw2 // 2, y0 + _s(4)), text, font=bf, fill=fg, anchor="ma")
+                draw.rounded_rectangle((x0, y0, x0 + bw2, y0 + bh2), radius=_s(10), fill=fill)
+                draw.text((x0 + bw2 // 2, y0 + bh2 // 2 - _s(1)), text, font=bf, fill=fg, anchor="mm")
                 self.hit[(action, task["id"])] = (x0, y0, x0 + bw2, y0 + bh2)
                 cursor = x0 - _s(8)
 
