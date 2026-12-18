@@ -348,6 +348,83 @@ class TrayUI:
         draw.text((bx, bottom_y + _s(1)), _fit(tail, fmeta, avail), font=fmeta,
                   fill=pal["bad"] if is_fail else pal["dim"])
 
+    def _draw_single(self, draw, x, y, w, task, pal):
+        """只有一张任务卡时铺成 170px 的详情卡，显示速度/ETA/连接数等完整信息。"""
+        h = _s(170)
+        draw.rounded_rectangle((x, y, x + w, y + h), radius=_s(14), fill=pal["card"],
+                               outline=pal["border"], width=max(1, _s(1)))
+        pad = _s(16)
+        state = task["state"]
+        is_done, is_fail, is_paused = state == "done", state in ("failed", "duplicate"), state == "paused"
+        accent = pal["ok"] if is_done else pal["bad"] if is_fail else pal["dim"] if is_paused else pal["accent"]
+        pct = float(task.get("pct") or 0)
+        right_edge = x + w - pad
+        pct_txt = "重复" if state == "duplicate" else "失败" if is_fail else "排队" if state == "queued" else f"{pct:.0f}%"
+        draw.text((right_edge, y + _s(12)), pct_txt, font=_font("msyh", 15.5, True), fill=accent, anchor="ra")
+        title_w = w - 2 * pad - int(draw.textlength(pct_txt, font=_font("msyh", 15.5, True))) - _s(10)
+        draw.text((x + pad, y + _s(12)), _fit(task.get("name") or "download", _font("msyh", 14.2, True), title_w),
+                  font=_font("msyh", 14.2, True), fill=pal["fg"])
+        bx, by, bw, bh = x + pad, y + _s(46), w - 2 * pad, _s(7)
+        draw.rounded_rectangle((bx, by, bx + bw, by + bh), radius=bh // 2, fill=pal["track"])
+        fillw = bw if is_fail else int(bw * max(0.0, min(1.0, pct / 100.0)))
+        if fillw > 0:
+            draw.rounded_rectangle((bx, by, bx + max(fillw, bh), by + bh), radius=bh // 2, fill=accent)
+        fmeta, fsmall, fvalue = _font("msyh", 10.2), _font("msyh", 9.2), _font("msyh", 12.2, True)
+        label = {"running": "正在下载", "queued": "排队等待", "paused": "已暂停", "done": "已完成",
+                 "failed": "下载失败", "duplicate": "发现重复文件"}.get(state, state)
+        draw.text((bx, y + _s(67)), label, font=_font("msyh", 10.2, True), fill=accent)
+        speed = float(task.get("speed") or 0)
+        if state == "running" and speed > 0.005:
+            draw.text((bx + bw, y + _s(64)), f"{speed:.2f} MB/s", font=fvalue, fill=pal["accent"], anchor="ra")
+        total, done = task.get("total") or 0, task.get("done") or 0
+        if state == "running":
+            draw.text((bx, y + _s(91)), f"已下 {human(done)} / {human(total)}", font=fmeta, fill=pal["dim"])
+            if task.get("eta") is not None:
+                draw.text((bx + bw, y + _s(91)), "剩 " + eta_text(task["eta"]), font=fmeta, fill=pal["dim"], anchor="ra")
+            conn = f"连接 {task.get('conns', 0)} / {task.get('conns_total', 0)}"
+            if task.get("sources"):
+                conn += f" · 源 {len(task['sources'])} 个"
+            draw.text((bx, y + _s(115)), conn, font=fsmall, fill=pal["dim"])
+        elif state == "queued":
+            draw.text((bx, y + _s(93)), "等待空闲的下载连接，马上开始", font=fmeta, fill=pal["dim"])
+            draw.text((bx, y + _s(115)), f"最多同时下载 {task.get('max_parallel', '')}".strip(), font=fsmall, fill=pal["dim"])
+        elif is_paused:
+            draw.text((bx, y + _s(91)), f"已下 {human(done)} / {human(total)}", font=fmeta, fill=pal["dim"])
+            draw.text((bx, y + _s(115)), "点击继续会从已保存的断点恢复", font=fsmall, fill=pal["dim"])
+        elif is_fail:
+            draw.text((bx, y + _s(91)), _fit(task.get("warning") or task.get("error") or "下载失败", fmeta, bw),
+                      font=fmeta, fill=pal["bad"])
+            if state == "failed":
+                draw.text((bx, y + _s(115)), "可以点重试重新下载", font=fsmall, fill=pal["dim"])
+        elif is_done:
+            secs = max(0.1, (task.get("ended") or 0) - (task.get("started") or 0))
+            draw.text((bx, y + _s(91)), f"{human(total or done)} · 用时 {secs:.1f} 秒", font=fmeta, fill=pal["dim"])
+            draw.text((bx, y + _s(115)), _fit("保存到 " + (task.get("dest") or task.get("dir") or ""), fsmall, bw),
+                      font=fsmall, fill=pal["dim"])
+        else:
+            draw.text((bx, y + _s(91)), "已取消", font=fmeta, fill=pal["dim"])
+        actions = []
+        if state == "running":
+            actions = [("暂停", "pause", False), ("取消", "cancel", True)]
+        elif state == "queued":
+            actions = [("取消", "cancel", True)]
+        elif is_paused:
+            actions = [("继续", "resume", False), ("取消", "cancel", True)]
+        elif is_fail:
+            actions = [("保留", "keep", False), ("删除", "cancel", True)] if state == "duplicate" else [("重试", "resume", False), ("取消", "cancel", True)]
+        cursor = right_edge
+        bf = _font("msyh", 10.2, True)
+        for text, action, danger in actions:
+            tw = draw.textlength(text, font=bf)
+            bw2, bh2 = int(tw + _s(28)), _s(28)
+            x0 = int(cursor - bw2)
+            y0 = y + _s(132)
+            fill, fg = (pal["track"], "#555555") if danger else (pal["accent_soft"], "#145fbf")
+            draw.rounded_rectangle((x0, y0, x0 + bw2, y0 + bh2), radius=_s(8), fill=fill)
+            draw.text((x0 + bw2 // 2, y0 + _s(4)), text, font=bf, fill=fg, anchor="ma")
+            self.hit[(action, task["id"])] = (x0, y0, x0 + bw2, y0 + bh2)
+            cursor = x0 - _s(8)
+
     def _render(self, snap):
         pal = self.palette
         items, _more, mode = self._items_to_show(snap)
@@ -373,9 +450,12 @@ class TrayUI:
         else:
             content_h = len(items) * card_h + max(0, len(items) - 1) * gap
             y = max(_s(10), (H - content_h) // 2)
-            for task in items:
-                self._draw_task(d, pad, y, W - 2 * pad, task, pal)
-                y += card_h + gap
+            if len(items) == 1:
+                self._draw_single(d, pad, _s(10), W - 2 * pad, items[0], pal)
+            else:
+                for task in items:
+                    self._draw_task(d, pad, y, W - 2 * pad, task, pal)
+                    y += card_h + gap
         self._last_h = H
         self.photo = ImageTk.PhotoImage(img)
         self.canvas.configure(width=W, height=H)
