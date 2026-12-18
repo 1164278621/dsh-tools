@@ -60,7 +60,7 @@ def request_headers(extra=None):
     return headers
 
 
-def write_status(total, done, speed, conns, conns_total, state="running", ranges=None):
+def write_status(total, done, speed, conns, conns_total, state="running", ranges=None, done_ranges=None):
     f = STATUS.get("file")
     if not f:
         return
@@ -72,6 +72,7 @@ def write_status(total, done, speed, conns, conns_total, state="running", ranges
                        "total": total, "done": done, "speed": round(speed, 2),
                        "conns": conns, "conns_total": conns_total,
                        "sources": STATUS["sources"], "state": state, "ranges": ranges or [],
+                       "done_ranges": done_ranges or [],
                        "t0": STATUS["t0"], "ts": time.time()}, fh)
         os.replace(tmp, f)
     except Exception:
@@ -303,6 +304,8 @@ class Progress:
         self.fake_stall = False
         self.window = []
         self.ranges_provider = None
+        self.done_ranges_provider = None
+        self.done_ranges_initial = []
 
     def add(self, n):
         with self.lock:
@@ -335,6 +338,12 @@ class Progress:
                     ranges = self.ranges_provider()
                 except Exception:
                     ranges = []
+            done_ranges = []
+            if self.done_ranges_provider is not None:
+                try:
+                    done_ranges = self.done_ranges_provider()
+                except Exception:
+                    done_ranges = []
             el = time.time() - self.start
             pct = (done / self.total * 100) if self.total else 0.0
             eta = ""
@@ -342,7 +351,7 @@ class Progress:
                 eta = f"  ETA {(self.total - done) / 1048576 / sp:5.0f}s"
             log(f"[{el:6.1f}s] {done/1048576:7.1f}/{self.total/1048576:.1f}MB "
                 f"{pct:5.1f}%  {sp:6.2f} MB/s  conn {alive}/{self.conns_total}{eta}")
-            write_status(self.total, done, sp, alive, self.conns_total, ranges=ranges)
+            write_status(self.total, done, sp, alive, self.conns_total, ranges=ranges, done_ranges=done_ranges)
             if time.time() - last > stall and done < self.total:
                 log(f"[!] {time.time()-last:.0f}s 一个字节都没进来，判假死，主动停")
                 self.fake_stall = True
@@ -366,14 +375,57 @@ def _ranged_round(blocks, total_size, dest, endpoints, plan, retries, pf, stall,
     state_lock = threading.Lock()
     state_path = dest + ".dl2state"
     total_workers = min(len(plan), max(1, len(blocks)))
+    # IDM 式分区并发：把待下块按连续区间分成 N 组、逐层轮转出队，
+    # 让每个连接各管文件的一段，而不是扎堆抢文件尾部的相邻小块。
+    if total_workers > 1 and len(blocks) > total_workers:
+        n = len(blocks)
+        groups = [blocks[(i * n) // total_workers:((i + 1) * n) // total_workers]
+                  for i in range(total_workers)]
+        order = []
+        for layer in range(max(len(g) for g in groups)):
+            for g in groups:
+                if layer < len(g):
+                    order.append(g[layer])
+        queue = order[::-1]
+        log(f"[dl2] 分区并发：{total_workers} 个连接分别从 {len(groups)} 个不相邻区段开始")
     use_ramp = total_workers > 2          # 学 Gopeed 的 slow start：1→2→4… 每批连上再放开下一批
     ramp = {"pending": 0, "ready": 0}
     ramp_cond = threading.Condition()
     active = {}          # idx -> {pos, end, t0, yield}：正在下的段，供慢连接窃取用
+    block_bounds = {b[0]: (b[1], b[2]) for b in blocks}
     def ranges_snapshot():
         with qlock:
             return [[int(a["pos"]), int(a["end"])] for a in active.values()]
     pf.ranges_provider = ranges_snapshot
+    def done_ranges_snapshot():
+        with qlock:
+            out = [list(x) for x in pf.done_ranges_initial]
+            for idx in finished:
+                b = block_bounds.get(idx)
+                if b:
+                    out.append([b[0], b[1]])
+            for idx, resume in partials.items():
+                b = block_bounds.get(idx)
+                if b and resume > b[0]:
+                    hi = min(b[1], resume - 1)
+                    if hi >= b[0]:
+                        out.append([b[0], hi])
+            for idx, a in active.items():
+                b = block_bounds.get(idx)
+                if b:
+                    hi = min(b[1], a["pos"] - 1)
+                    if hi >= b[0]:
+                        out.append([b[0], hi])
+            out.sort()
+            merged = []
+            for lo, hi in out:
+                if merged and lo <= merged[-1][1] + 1:
+                    if hi > merged[-1][1]:
+                        merged[-1][1] = hi
+                else:
+                    merged.append([lo, hi])
+            return merged
+    pf.done_ranges_provider = done_ranges_snapshot
     errors = []
 
     partials = {}
@@ -735,6 +787,7 @@ def download_ranged(url, info, dest, conns, seg_mb, retries, stall, etag=""):
 
     pf = Progress(size)
     pf.done = already
+    pf.done_ranges_initial = [[b[1], b[2]] for b in blocks if b[0] in done_ids]
     missing = todo
     eps = [{"scheme": scheme, "host": host, "port": port, "path": path, "label": host}]
     refreshes = 0
@@ -841,6 +894,7 @@ def download_multi(sources, dest, conns, seg_mb, retries, stall, etag="", extra_
 
     pf = Progress(size)
     pf.done = already
+    pf.done_ranges_initial = [[b[1], b[2]] for b in blocks if b[0] in done_ids]
     missing = todo
     pool = list(extra_urls or [])
     budget, peak, refreshes = 12.0, 0.0, 0

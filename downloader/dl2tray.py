@@ -315,6 +315,32 @@ class TrayUI:
         self.hit[(action, tid)] = (x0, y, x0 + bw, y + bh)
         return x0
 
+    def _draw_progress_fill(self, draw, bx, by, bw, bh, task, state, is_fail, pct, accent, pal):
+        """优先用下载器上报的真实完成区间画蓝色分段；没有数据时才退回总百分比。"""
+        done_ranges = task.get("done_ranges") or []
+        try:
+            total = float(task.get("total") or 0)
+        except (TypeError, ValueError):
+            total = 0
+        if state in ("running", "paused") and done_ranges and total > 0:
+            for r in done_ranges:
+                try:
+                    lo, hi = float(r[0]), float(r[1])
+                except (TypeError, ValueError, IndexError):
+                    continue
+                if hi < lo:
+                    continue
+                x0 = bx + int(bw * max(0.0, min(1.0, lo / total)))
+                x1 = bx + int(round(bw * max(0.0, min(1.0, (hi + 1) / total))))
+                x0 = max(bx, min(bx + bw - 1, x0))
+                x1 = max(x0 + 1, min(bx + bw, x1))
+                radius = min(bh // 2, (x1 - x0) // 2)
+                draw.rounded_rectangle((x0, by, x1, by + bh), radius=max(0, radius), fill=accent)
+            return
+        fillw = bw if is_fail else int(bw * max(0.0, min(1.0, pct / 100.0)))
+        if fillw > 0:
+            draw.rounded_rectangle((bx, by, bx + max(fillw, bh), by + bh), radius=bh // 2, fill=accent)
+
     def _draw_thread_marks(self, draw, bx, by, bw, bh, task, state):
         """IDM 式线程线：只画下载器实际上报的活跃连接当前位置。"""
         if state != "running":
@@ -358,9 +384,7 @@ class TrayUI:
         draw.text((x + pad, y + _s(9)), title, font=fname, fill=pal["fg"])
         bx, by, bw, bh = x + pad, y + _s(38), w - 2 * pad, _s(5)
         draw.rounded_rectangle((bx, by, bx + bw, by + bh), radius=bh // 2, fill=pal["track"])
-        fillw = bw if is_fail else int(bw * max(0.0, min(1.0, pct / 100.0)))
-        if fillw > 0:
-            draw.rounded_rectangle((bx, by, bx + max(fillw, bh), by + bh), radius=bh // 2, fill=accent)
+        self._draw_progress_fill(draw, bx, by, bw, bh, task, state, is_fail, pct, accent, pal)
         self._draw_thread_marks(draw, bx, by, bw, bh, task, state)
         # 信息行：左文字，右小按钮（暂停/继续/重试/取消）
         bottom_y = y + _s(66)
@@ -413,9 +437,7 @@ class TrayUI:
                   font=_font("msyh", 14.2, True), fill=pal["fg"])
         bx, by, bw, bh = x + pad, y + _s(46), w - 2 * pad, _s(7)
         draw.rounded_rectangle((bx, by, bx + bw, by + bh), radius=bh // 2, fill=pal["track"])
-        fillw = bw if is_fail else int(bw * max(0.0, min(1.0, pct / 100.0)))
-        if fillw > 0:
-            draw.rounded_rectangle((bx, by, bx + max(fillw, bh), by + bh), radius=bh // 2, fill=accent)
+        self._draw_progress_fill(draw, bx, by, bw, bh, task, state, is_fail, pct, accent, pal)
         self._draw_thread_marks(draw, bx, by, bw, bh, task, state)
         fmeta, fsmall, fvalue = _font("msyh", 10.2), _font("msyh", 9.2), _font("msyh", 12.2, True)
         label = {"running": "正在下载", "queued": "排队等待", "paused": "已暂停", "done": "已完成",

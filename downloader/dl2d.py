@@ -230,7 +230,7 @@ class Manager:
             task = {"id": tid, "kind": kind, "url": url, "name": name if kind == "video" else os.path.basename(dest), "dir": folder,
                     "dest": dest, "state": "queued", "created": time.time(), "started": 0,
                     "ended": 0, "total": 0, "done": 0, "speed": 0, "conns": 0,
-                    "conns_total": 0, "sources": [], "ranges": [], "exit_code": None, "error": "",
+                    "conns_total": 0, "sources": [], "ranges": [], "done_ranges": [], "exit_code": None, "error": "",
                     "header_file": ""}
             if headers:
                 hdir = RUNTIME / "headers"
@@ -252,7 +252,7 @@ class Manager:
         pct = (done / total * 100.0) if total else (100.0 if t.get("state") == "done" else 0.0)
         return {k: t.get(k, "file" if k == "kind" else None) for k in ("id", "kind", "url", "name", "dir", "dest", "state", "created",
                                       "started", "ended", "total", "done", "speed", "conns",
-                                      "conns_total", "sources", "ranges", "exit_code", "error", "files", "sha256", "duplicate_of", "warning")} | {
+                                      "conns_total", "sources", "ranges", "done_ranges", "exit_code", "error", "files", "sha256", "duplicate_of", "warning")} | {
             "pct": round(min(100.0, pct), 2),
             "exists": bool(t.get("dest") and os.path.isfile(t["dest"])),
             "eta": round((total - done) / 1048576.0 / speed) if speed > 0.05 and total > done else None,
@@ -437,14 +437,14 @@ class Manager:
                     st = self._child_status(proc.pid)
                     if st:
                         with self.lock:
-                            for k in ("total", "done", "speed", "conns", "conns_total", "sources", "ranges"):
+                            for k in ("total", "done", "speed", "conns", "conns_total", "sources", "ranges", "done_ranges"):
                                 if k in st:
                                     t[k] = st[k]
                     time.sleep(0.35)
                 st = self._child_status(proc.pid)
                 if st:
                     with self.lock:
-                        for k in ("total", "done", "speed", "conns", "conns_total", "sources", "ranges"):
+                        for k in ("total", "done", "speed", "conns", "conns_total", "sources", "ranges", "done_ranges"):
                             if k in st:
                                 t[k] = st[k]
                 rc = proc.returncode
