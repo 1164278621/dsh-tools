@@ -200,8 +200,27 @@ async function cookieHeaderFor(target, original) {
 async function createTask(payload) {
   const r = await api("/api/download", { method: "POST", body: JSON.stringify(payload) });
   const j = await r.json().catch(() => ({}));
-  if (!r.ok || !j.ok) throw new Error(j.error || "本地后台返回 " + r.status);
+  if (!r.ok || !j.ok) {
+    const err = new Error(j.error || "本地后台返回 " + r.status);
+    err.code = j.code || "";
+    err.task = j.task || null;
+    throw err;
+  }
   return j.task;
+}
+
+async function notifyDuplicate(err) {
+  const name = (err && err.task && err.task.name) || "这个文件";
+  try {
+    await chrome.notifications.create("dl2-duplicate-" + Date.now(), {
+      type: "basic",
+      iconUrl: "icons/128.png",
+      title: "dl2 · 已阻止重复下载",
+      message: `《${name}》已经在下载队列里，没有重复添加。`,
+      priority: 2
+    });
+  } catch { /* 通知权限关闭时后台也会拦下重复任务 */ }
+  await updateBadge().catch(() => {});
 }
 
 async function startVideoDownload(msg) {
@@ -269,7 +288,11 @@ async function onCreated(item) {
   try {
     await createTask({ url: target, filename: filename || undefined, headers });
     await updateBadge();
-  } catch {
+  } catch (err) {
+    if (err && err.code === "duplicate") {
+      await notifyDuplicate(err);
+      return;
+    }
     bypassUrls.add(item.url);
     await fallbackDownload(item.url || target, filename);
     setTimeout(() => bypassUrls.delete(item.url), 5000);
@@ -313,5 +336,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   try {
     await createTask({ url: info.linkUrl, headers });
     await updateBadge();
-  } catch { /* 本地后台不在或请求被拒：不弹窗打扰 */ }
+  } catch (err) {
+    if (err && err.code === "duplicate") await notifyDuplicate(err);
+  }
 });

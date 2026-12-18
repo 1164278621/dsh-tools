@@ -158,6 +158,7 @@ class TrayUI:
         self._anim_until = 0.0
         self._had_focus = False
         self._was_down = False
+        self._seen_duplicate = set()
         self.commands = queue.Queue()
         self.prev_active = set()
         self.prev_done = set()
@@ -176,7 +177,6 @@ class TrayUI:
     def _make_icon(self):
         menu = pystray.Menu(
             pystray.MenuItem("打开下载进度", lambda i, x: self._cmd("toggle"), default=True),
-            pystray.MenuItem("打开下载管理台", lambda i, x: self._cmd("details")),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("退出 dl2 下载助手", lambda i, x: self._cmd("quit")),
         )
@@ -272,7 +272,7 @@ class TrayUI:
 
     def _items_to_show(self, snap, max_cards=3):
         items = snap.get("items", [])
-        order = {"running": 0, "queued": 1, "paused": 2, "failed": 3}
+        order = {"running": 0, "queued": 1, "paused": 2, "failed": 3, "duplicate": 4}
         active = [x for x in items if x["state"] in order]
         if active:
             active.sort(key=lambda x: (order[x["state"]], x.get("created", 0)))
@@ -304,10 +304,10 @@ class TrayUI:
         fmeta = _font("msyh", 8.6)
         state = task["state"]
         pct = float(task.get("pct") or 0)
-        is_done, is_fail, is_paused = state == "done", state == "failed", state == "paused"
+        is_done, is_fail, is_paused = state == "done", state in ("failed", "duplicate"), state == "paused"
         accent = pal["ok"] if is_done else pal["bad"] if is_fail else pal["dim"] if is_paused else pal["accent"]
         right_edge = x + w - pad
-        pct_txt = "失败" if is_fail else ("排队" if state == "queued" else f"{pct:.0f}%")
+        pct_txt = "重复" if state == "duplicate" else ("失败" if is_fail else ("排队" if state == "queued" else f"{pct:.0f}%"))
         draw.text((right_edge, y + _s(9)), pct_txt, font=fnum, fill=accent, anchor="ra")
         title = _fit(task.get("name") or "download", fname,
                      w - 2 * pad - int(draw.textlength(pct_txt, font=fnum)) - _s(7))
@@ -333,7 +333,7 @@ class TrayUI:
             actions = [("继续", "resume", False), ("取消", "cancel", True)]
         elif is_fail:
             tail = task.get("error") or "下载失败"
-            actions = [("重试", "resume", False), ("取消", "cancel", True)]
+            actions = [("取消", "cancel", True)] if state == "duplicate" else [("重试", "resume", False), ("取消", "cancel", True)]
         elif is_done:
             secs = max(0.1, (task.get("ended") or 0) - (task.get("started") or 0))
             tail = f"已完成 · {human(task.get('total') or task.get('done'))} · {secs:.1f} 秒"
@@ -350,67 +350,30 @@ class TrayUI:
 
     def _render(self, snap):
         pal = self.palette
-        connected = bool(snap.get("browser_connected"))
-        items, more, mode = self._items_to_show(snap)
+        items, _more, mode = self._items_to_show(snap)
         W = _s(self.W)
-        pad = _s(13)
-        header_h = _s(62)
-        top = _s(62)
+        pad = _s(10)
         card_h = _s(88)
         gap = _s(8)
-        footer_h = _s(42)
-        n = len(items)
-        extra = _s(18) if more else 0
-        body_h = max(_s(128) if mode == "empty" else 0, n * (card_h + gap) - (gap if n else 0)) + extra
-        H = header_h + body_h + (0 if mode == "empty" else footer_h)
+        if mode == "empty":
+            H = _s(190)
+        else:
+            n = len(items)
+            H = _s(10) + n * card_h + max(0, n - 1) * gap + _s(10)
         img = Image.new("RGB", (W, H), KEY_RGB)
         d = ImageDraw.Draw(img)
-        # 白色 Fluent 浮窗：贴边浅灰细线、10px 圆角（Twinkle Tray 的 flyout 宽 216px）
         d.rounded_rectangle((0, 0, W - 1, H - 1), radius=_s(11), fill=pal["bg"],
                             outline="#bcbcbc", width=max(1, _s(1)))
-        # 顶栏
-        ix, iy, isz = pad, _s(13), _s(25)
-        d.rounded_rectangle((ix, iy, ix + isz, iy + isz), radius=_s(7), fill=pal["accent"])
-        d.text((ix + isz // 2, iy + isz // 2 - _s(1)), "↓", font=_font("msyh", 17, True), fill="#ffffff", anchor="mm")
-        d.text((pad + _s(34), _s(9)), "dl2 下载", font=_font("msyh", 14.5, True), fill=pal["fg"])
-        speed = float(snap.get("total_speed") or 0)
-        n_active = snap.get("active", 0) + snap.get("queued", 0) + snap.get("paused", 0) + snap.get("failed", 0)
-        if not n_active:
-            sub = "一切就绪 · 随时接管下载"
-        elif speed > 0.005:
-            sub = f"{n_active} 个任务 · 合计 {speed:.2f} MB/s"
-        elif snap.get("paused", 0) and not snap.get("failed", 0):
-            sub = f"{snap.get('paused')} 个任务已暂停"
-        else:
-            sub = f"{n_active} 个任务 · 当前无下载"
-        if mode != "empty":
-            d.text((pad + _s(35), _s(32)), sub, font=_font("msyh", 8.2), fill=pal["dim"])
         self.hit = {}
-        y = top
         self.last_regions = []
-        for task in items:
-            self._draw_task(d, pad, y, W - 2 * pad, task, pal)
-            y += card_h + gap
-        if more:
-            d.text((W // 2, y + _s(1)), f"还有 {more} 个任务在排队…", font=_font("msyh", 8.2),
-                   fill=pal["dim"], anchor="mt")
-            y += extra
         if mode == "empty":
-            ecx, ecy = W // 2, top + _s(21)
-            d.ellipse((ecx - _s(20), ecy - _s(20), ecx + _s(20), ecy + _s(20)), fill="#e3f0fd")
-            d.text((ecx, ecy - _s(1)), "↓", font=_font("msyh", 22, True), fill=pal["accent"], anchor="mm")
-            d.text((W // 2, top + _s(48)), "没有下载任务", font=_font("msyh", 11.5, True),
-                   fill=pal["fg"], anchor="mt")
-        if mode != "empty":
-            fy = H - footer_h
-            d.line((pad, fy, W - pad, fy), fill=pal["border"], width=max(1, _s(1)))
-            dot_x, dot_y = pad + _s(3), fy + _s(21)
-            d.ellipse((dot_x - _s(3.5), dot_y - _s(3.5), dot_x + _s(3.5), dot_y + _s(3.5)),
-                      fill="#12965d" if connected else "#aaaaaa")
-            d.text((pad + _s(11), fy + _s(13)), "Edge 已接管" if connected else "Edge 未连接",
-                   font=_font("msyh", 9), fill=pal["fg"])
-            self.hit["details"] = (W - pad - _s(74), fy + _s(5), W - pad + _s(3), fy + _s(36))
-            d.text((W - pad, fy + _s(13)), "管理台 ↗", font=_font("msyh", 9, True), fill=pal["accent"], anchor="ra")
+            d.text((W // 2, H // 2), "没有下载任务", font=_font("msyh", 11.5, True),
+                   fill=pal["fg"], anchor="mm")
+        else:
+            y = _s(10)
+            for task in items:
+                self._draw_task(d, pad, y, W - 2 * pad, task, pal)
+                y += card_h + gap
         self._last_h = H
         self.photo = ImageTk.PhotoImage(img)
         self.canvas.configure(width=W, height=H)
@@ -498,6 +461,14 @@ class TrayUI:
                     pass
             snap = self.manager.snapshot()
             self.last_snap = snap
+            dups = {x["id"]: x for x in snap.get("items", []) if x.get("duplicate_of")}
+            fresh = [x for tid, x in dups.items() if tid not in self._seen_duplicate]
+            self._seen_duplicate = set(dups)
+            if fresh:
+                try:
+                    self.icon.notify(fresh[-1].get("warning") or fresh[-1].get("error") or "检测到内容相同的文件，新副本仍已保留", "dl2 · 内容校验提示")
+                except Exception:
+                    pass
             self._update_icon(snap)
             if self.visible and time.time() - self.rendered[0] >= 0.45:
                 self._render(snap)

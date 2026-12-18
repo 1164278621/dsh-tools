@@ -1,64 +1,58 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>dl2 下载</title>
+<title>下载</title>
 <style>
-  :root { color-scheme: light; --bg:#f3f3f3; --card:#fff; --fg:#1b1b1b; --dim:#5f6570; --line:#e1e3e8; --acc:#0067c0; --track:#dde2ea; --ok:#0f7b0f; --bad:#c42b1c; }
+  :root { color-scheme:light; --fg:#1b1b1b; --dim:#666; --acc:#1467d2; --line:#eceff3; }
   * { box-sizing:border-box; }
-  body { margin:0; width:348px; max-height:600px; overflow-y:auto; background:var(--bg); color:var(--fg); font:13px/1.45 "Segoe UI","Microsoft YaHei",sans-serif; padding:14px; }
-  .head { display:flex; align-items:center; gap:10px; margin-bottom:10px; }
-  .logo { width:30px; height:30px; border-radius:50%; background:var(--acc); color:#fff; display:grid; place-items:center; font-size:19px; font-weight:700; }
-  .title { font-size:17px; font-weight:650; }
-  .sub { font-size:11px; color:var(--dim); }
-  .pill { margin-left:auto; padding:2px 8px; border-radius:999px; background:#e5f0fb; color:var(--acc); font-size:11px; }
-  .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:12px 14px; margin-bottom:8px; }
-  .name { font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:220px; }
-  .row { display:flex; align-items:baseline; justify-content:space-between; gap:8px; }
-  .pct { color:var(--acc); font-weight:650; font-variant-numeric:tabular-nums; }
-  .track { height:6px; border-radius:999px; background:var(--track); margin:9px 0 7px; overflow:hidden; }
-  .bar { height:100%; width:0; border-radius:999px; background:linear-gradient(90deg,#1685d8,#4bb5ff); transition:width .35s; }
-  .bar.done { background:var(--ok); } .bar.bad { background:var(--bad); }
-  .meta { font-size:11px; color:var(--dim); display:flex; justify-content:space-between; gap:8px; }
-  .meta span:last-child { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:190px; }
-  .actions { display:flex; justify-content:flex-end; gap:6px; margin-top:8px; }
-  .actions button { background:#e5f0fb; color:var(--acc); border-radius:7px; padding:3px 11px; font-size:11px; }
-  .actions button.danger { background:#edf0f3; color:var(--dim); }
-  .sniff { background:#f5f1fb; border:1px solid #e3d7f3; border-radius:14px; padding:10px 11px; margin-bottom:10px; }
-  .sniff-head { display:flex; align-items:center; gap:8px; margin-bottom:5px; }
-  .sniff-title { font-weight:650; color:#543282; }
-  .vcard { display:flex; align-items:center; gap:8px; background:#fff; border:1px solid #ece5f7; border-radius:10px; padding:7px 8px; margin-top:6px; }
-  .vinfo { min-width:0; flex:1; }
-  .vname { font-size:12px; font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-  .vhost { font-size:10px; color:var(--dim); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-  .vtype { font-size:10px; font-weight:700; padding:2px 6px; border-radius:5px; background:#ede4fa; color:#6b3fa0; white-space:nowrap; }
-  .vbtn { padding:4px 9px; font-size:11px; border-radius:7px; background:#6b3fa0; white-space:nowrap; }
-  .vbtn.done { background:var(--ok); }
-  .empty { text-align:center; padding:28px 8px; color:var(--dim); }
-  .empty b { display:block; color:var(--fg); font-size:14px; margin-bottom:5px; }
-  .foot { display:flex; align-items:center; justify-content:space-between; padding:4px 2px 0; gap:8px; }
-  .dot { display:inline-block; width:6px; height:6px; border-radius:50%; background:var(--ok); margin-right:5px; }
-  button { border:0; border-radius:8px; padding:6px 10px; background:var(--acc); color:#fff; font:inherit; cursor:pointer; }
-  button:hover { filter:brightness(1.08); }
-  button:disabled { opacity:.5; cursor:default; }
-  .offline .dot { background:var(--bad); }
-  .offline button { display:none; }
-  #err { color:var(--dim); font-size:11px; }
+  body { margin:0; width:392px; background:#fff; color:var(--fg); font:13px/1.45 "Segoe UI","Microsoft YaHei",sans-serif; }
+  .top { display:flex; align-items:center; justify-content:space-between; padding:14px 16px 8px; }
+  .top h1 { margin:0; font-size:21px; line-height:1.3; font-weight:650; letter-spacing:-.01em; }
+  .folder { width:32px; height:32px; border:0; border-radius:6px; background:transparent; color:#252525; display:grid; place-items:center; cursor:pointer; padding:0; }
+  .folder:hover { background:#f0f0f0; }
+  .folder svg { width:20px; height:20px; display:block; }
+  #tasks { max-height:515px; overflow-y:auto; padding-bottom:6px; scrollbar-width:thin; }
+  .item { display:flex; align-items:flex-start; gap:12px; padding:11px 16px 10px; }
+  .file-icon { flex:none; width:30px; height:30px; margin-top:1px; display:grid; place-items:center; color:#e3a818; }
+  .file-icon svg { width:29px; height:29px; display:block; }
+  .file-icon.video { color:#7c54db; }
+  .item-body { flex:1; min-width:0; }
+  .name { font-size:13.5px; line-height:1.45; overflow-wrap:anywhere; }
+  .sub { margin-top:4px; color:var(--dim); font-size:11.5px; line-height:1.5; overflow-wrap:anywhere; }
+  .progress-row { display:flex; align-items:center; gap:9px; margin-top:7px; }
+  .progress { flex:1; height:3px; border-radius:999px; background:#dde7f6; overflow:hidden; }
+  .progress i { display:block; height:100%; border-radius:inherit; background:#1683e8; transition:width .3s; }
+  .pct { flex:none; min-width:32px; text-align:right; font-size:11px; color:#1967d2; font-variant-numeric:tabular-nums; }
+  .actions { display:flex; justify-content:flex-end; gap:10px; margin-top:4px; }
+  .actions button { border:0; background:none; color:#1967d2; font:inherit; font-size:11.5px; padding:2px 0; cursor:pointer; }
+  .actions button:hover { text-decoration:underline; }
+  .actions button:disabled { opacity:.45; }
+  .actions button.danger { color:#555; }
+  .empty { padding:58px 16px 54px; text-align:center; color:#444; font-size:13px; }
+  #err { color:#9c2b22; font-size:11.5px; padding:0 16px 10px; line-height:1.5; }
+  #err:empty { display:none; }
+  #sniff { display:none; border-top:1px solid var(--line); padding:10px 16px 6px; }
+  #sniff:not([hidden]) { display:block; }
+  .sniff-head { display:flex; align-items:center; gap:7px; margin-bottom:3px; font-size:12px; color:#5e3ca3; font-weight:600; }
+  .sniff-head .sub { margin:0; color:#786b96; font-weight:400; font-size:11px; }
+  .vcard { display:flex; align-items:center; gap:9px; padding:8px 0; }
+  .vinfo { flex:1; min-width:0; }
+  .vname { font-size:12.5px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .vhost { font-size:10.5px; color:var(--dim); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; margin-top:2px; }
+  .vtype { flex:none; font-size:10px; font-weight:600; padding:2px 6px; border-radius:4px; background:#f0eafb; color:#6a47b3; }
+  .vbtn { flex:none; border:0; border-radius:6px; padding:5px 10px; font-size:11px; color:#fff; background:#6a47b3; cursor:pointer; }
+  .vbtn.done { background:#16804a; }
+  .vbtn:disabled { opacity:.6; }
 </style></head>
 <body>
-  <div class="head">
-    <div class="logo">↓</div>
-    <div><div class="title">dl2 下载</div><div class="sub" id="sub">连接中…</div></div>
-    <div class="pill" id="pill">—</div>
-  </div>
-  <section id="sniff" class="sniff" hidden>
-    <div class="sniff-head"><span class="sniff-title">视频嗅探</span><span class="sub" id="sniffSub"></span></div>
-    <div id="videoList"></div>
-  </section>
-  <div id="tasks"></div>
-  <div class="foot">
-    <span class="sub"><span class="dot"></span><span id="state">Edge 接管已开启</span></span>
-    <button id="panelBtn" type="button">桌面右下角面板</button>
-  </div>
-  <div id="err" class="sub" style="margin-top:7px"></div>
+  <header class="top">
+    <h1>下载</h1>
+    <button class="folder" id="folderBtn" type="button" title="查看本地文件夹" aria-label="查看本地文件夹">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 6.5a2 2 0 0 1 2-2h5l2 2.2h6a2 2 0 0 1 2 2v8.8a2 2 0 0 1-2 2h-15a2 2 0 0 1-2-2V6.5Z"/></svg>
+    </button>
+  </header>
+  <main id="tasks" aria-live="polite"></main>
+  <section id="sniff" hidden><div class="sniff-head">可下载视频 <span class="sub" id="sniffSub"></span></div><div id="videoList"></div></section>
+  <div id="err"></div>
   <script src="config.js"></script><script src="popup.js"></script>
 </body></html>

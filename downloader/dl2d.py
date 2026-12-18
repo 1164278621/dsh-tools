@@ -7,6 +7,7 @@ r"""dl2d.py -- dl2 的后台下载助手：本地队列 + 浏览器桥 + 托盘�
 """
 import argparse
 import ctypes
+import hashlib
 import hmac
 import json
 import os
@@ -28,7 +29,7 @@ LOG_FILE = RUNTIME / "daemon.log"
 STATUS_DIR = HERE / "tmp" / "dl2-status"
 UI_DIR = HERE / "dl2ui"
 DEFAULT_PORT = 8765
-DEFAULT_DIR = str(Path.home() / "Downloads")
+DEFAULT_DIR = r"F:\下载" if os.path.isdir(r"F:\下载") else str(Path.home() / "Downloads")
 MAX_PARALLEL = 2
 
 sys.path.insert(0, str(HERE))
@@ -84,6 +85,12 @@ def _valid_headers(raw):
         if v:
             out[k] = v
     return out
+
+
+class DuplicateTask(ValueError):
+    def __init__(self, task):
+        super().__init__("这个链接已经在下载队列里")
+        self.task = task
 
 
 class Manager:
@@ -213,6 +220,9 @@ class Manager:
         headers = _valid_headers(payload.get("headers"))
         tid = secrets.token_hex(5)
         with self.wake:
+            for existing in self.tasks.values():
+                if existing.get("url") == url and existing.get("state") in ("queued", "running", "paused"):
+                    raise DuplicateTask(existing)
             reserved = {os.path.normcase(t["dest"]) for t in self.tasks.values()
                         if t.get("kind", "file") == "file" and t["dest"]
                         and t["state"] in ("queued", "running", "paused")}
@@ -242,8 +252,9 @@ class Manager:
         pct = (done / total * 100.0) if total else (100.0 if t.get("state") == "done" else 0.0)
         return {k: t.get(k, "file" if k == "kind" else None) for k in ("id", "kind", "url", "name", "dir", "dest", "state", "created",
                                       "started", "ended", "total", "done", "speed", "conns",
-                                      "conns_total", "sources", "exit_code", "error", "files")} | {
+                                      "conns_total", "sources", "exit_code", "error", "files", "sha256", "duplicate_of", "warning")} | {
             "pct": round(min(100.0, pct), 2),
+            "exists": bool(t.get("dest") and os.path.isfile(t["dest"])),
             "eta": round((total - done) / 1048576.0 / speed) if speed > 0.05 and total > done else None,
         }
 
@@ -323,7 +334,7 @@ class Manager:
                         proc = self.procs.get(tid)
                         if proc is not None:
                             self._terminate_process(proc)
-                elif state in ("paused", "failed"):
+                elif state in ("paused", "failed", "duplicate"):
                     t.update({"state": "canceled", "ended": time.time(), "speed": 0})
                     self._cleanup_files(t)
                     self._drop_header(t)
@@ -428,6 +439,16 @@ class Manager:
                           and all(os.path.isfile(x.get("path", "")) for x in produced))
                 else:
                     ok = rc == 0 and os.path.isfile(t["dest"])
+                digest = ""
+                if ok:
+                    try:
+                        h = hashlib.sha256()
+                        with open(produced[0]["path"] if is_video else t["dest"], "rb") as hf:
+                            for chunk in iter(lambda: hf.read(1024 * 1024), b""):
+                                h.update(chunk)
+                        digest = h.hexdigest()
+                    except OSError:
+                        digest = ""
                 error = ""
                 if not ok:
                     try:
@@ -453,6 +474,28 @@ class Manager:
                                 pass
                         else:
                             t["done"] = t["total"] = os.path.getsize(t["dest"])
+                        t["sha256"] = digest
+                        if digest:
+                            for other in self.tasks.values():
+                                if other is t or other.get("state") != "done" or not other.get("dest"):
+                                    continue
+                                if not os.path.isfile(other["dest"]) or os.path.getsize(other["dest"]) != t["done"]:
+                                    continue
+                                other_hash = other.get("sha256") or ""
+                                if not other_hash:
+                                    try:
+                                        oh = hashlib.sha256()
+                                        with open(other["dest"], "rb") as of:
+                                            for chunk in iter(lambda: of.read(1024 * 1024), b""):
+                                                oh.update(chunk)
+                                        other_hash = oh.hexdigest()
+                                        other["sha256"] = other_hash
+                                    except OSError:
+                                        continue
+                                if other_hash == digest:
+                                    t["duplicate_of"] = other["name"]
+                                    t["warning"] = f"已存在相同内容文件「{other['name']}」（SHA-256 一致），新副本仍已保留"
+                                    break
                     elif t.get("_cancel_requested"):
                         t["state"] = "canceled"
                         self._cleanup_files(t)
@@ -482,7 +525,7 @@ class Manager:
                 self.procs.pop(tid, None)
                 self.wake.notify_all()
             with self.lock:
-                if t.get("state") in ("done", "canceled"):
+                if t.get("state") in ("done", "canceled", "duplicate"):
                     self._drop_header(t)
                     self._save_locked()
 
@@ -603,6 +646,10 @@ def make_handler(manager, token):
                 try:
                     t = manager.add(body if isinstance(body, dict) else {})
                     self._send(202, {"ok": True, "task": t})
+                except DuplicateTask as e:
+                    old = manager.public(e.task)
+                    self._send(409, {"ok": False, "code": "duplicate", "task": old,
+                                     "error": f"已经在下载队列里：{old['name']}，没有重复添加"})
                 except (ValueError, OSError) as e:
                     self._send(400, {"ok": False, "error": str(e)})
                 return
@@ -610,6 +657,10 @@ def make_handler(manager, token):
                 try:
                     t = manager.add(body if isinstance(body, dict) else {}, kind="video")
                     self._send(202, {"ok": True, "task": t})
+                except DuplicateTask as e:
+                    old = manager.public(e.task)
+                    self._send(409, {"ok": False, "code": "duplicate", "task": old,
+                                     "error": f"已经在下载队列里：{old['name']}，没有重复添加"})
                 except (ValueError, OSError) as e:
                     self._send(400, {"ok": False, "error": str(e)})
                 return
@@ -627,6 +678,14 @@ def make_handler(manager, token):
             if path == "/api/show":
                 manager.show_requested = True
                 self._send(200, {"ok": True})
+                return
+            if path == "/api/open-folder":
+                try:
+                    os.makedirs(DEFAULT_DIR, exist_ok=True)
+                    os.startfile(DEFAULT_DIR)
+                    self._send(200, {"ok": True})
+                except OSError as e:
+                    self._send(500, {"ok": False, "error": str(e)})
                 return
             if path == "/api/shutdown":
                 if manager.request_exit():
