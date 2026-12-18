@@ -316,19 +316,25 @@ class TrayUI:
         return x0
 
     def _draw_thread_marks(self, draw, bx, by, bw, bh, task, state):
-        """IDM 式多线程分界：进度条上标出每个连接的区段起点。"""
-        if state not in ("running", "paused"):
+        """IDM 式线程线：只画下载器实际上报的活跃连接当前位置。"""
+        if state != "running":
             return
         try:
-            n = int(task.get("conns_total") or task.get("conns") or 0)
+            total = float(task.get("total") or 0)
         except (TypeError, ValueError):
             return
-        if n <= 1:
+        if total <= 0:
             return
         color = "#e5486b"
         lw = max(1, _s(2))
-        for i in range(1, min(n, 32)):
-            mx = bx + int(bw * i / n)
+        for r in task.get("ranges") or []:
+            try:
+                pos = float(r[0])
+            except (TypeError, ValueError, IndexError):
+                continue
+            if not (0 <= pos < total):
+                continue
+            mx = bx + int(bw * pos / total)
             draw.rectangle((mx, by - _s(2), mx + lw - 1, by + bh + _s(2)), fill=color)
 
     def _draw_task(self, draw, x, y, w, task, pal):

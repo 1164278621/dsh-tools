@@ -60,7 +60,7 @@ def request_headers(extra=None):
     return headers
 
 
-def write_status(total, done, speed, conns, conns_total, state="running"):
+def write_status(total, done, speed, conns, conns_total, state="running", ranges=None):
     f = STATUS.get("file")
     if not f:
         return
@@ -71,7 +71,7 @@ def write_status(total, done, speed, conns, conns_total, state="running"):
             json.dump({"pid": os.getpid(), "url": STATUS["url"], "dest": STATUS["dest"],
                        "total": total, "done": done, "speed": round(speed, 2),
                        "conns": conns, "conns_total": conns_total,
-                       "sources": STATUS["sources"], "state": state,
+                       "sources": STATUS["sources"], "state": state, "ranges": ranges or [],
                        "t0": STATUS["t0"], "ts": time.time()}, fh)
         os.replace(tmp, f)
     except Exception:
@@ -302,6 +302,7 @@ class Progress:
         self.stop = threading.Event()
         self.fake_stall = False
         self.window = []
+        self.ranges_provider = None
 
     def add(self, n):
         with self.lock:
@@ -328,6 +329,12 @@ class Progress:
             with self.lock:
                 done, last, alive = self.done, self.last_byte, self.alive
             sp = self.speed()
+            ranges = []
+            if self.ranges_provider is not None:
+                try:
+                    ranges = self.ranges_provider()
+                except Exception:
+                    ranges = []
             el = time.time() - self.start
             pct = (done / self.total * 100) if self.total else 0.0
             eta = ""
@@ -335,7 +342,7 @@ class Progress:
                 eta = f"  ETA {(self.total - done) / 1048576 / sp:5.0f}s"
             log(f"[{el:6.1f}s] {done/1048576:7.1f}/{self.total/1048576:.1f}MB "
                 f"{pct:5.1f}%  {sp:6.2f} MB/s  conn {alive}/{self.conns_total}{eta}")
-            write_status(self.total, done, sp, alive, self.conns_total)
+            write_status(self.total, done, sp, alive, self.conns_total, ranges=ranges)
             if time.time() - last > stall and done < self.total:
                 log(f"[!] {time.time()-last:.0f}s 一个字节都没进来，判假死，主动停")
                 self.fake_stall = True
@@ -363,6 +370,10 @@ def _ranged_round(blocks, total_size, dest, endpoints, plan, retries, pf, stall,
     ramp = {"pending": 0, "ready": 0}
     ramp_cond = threading.Condition()
     active = {}          # idx -> {pos, end, t0, yield}：正在下的段，供慢连接窃取用
+    def ranges_snapshot():
+        with qlock:
+            return [[int(a["pos"]), int(a["end"])] for a in active.values()]
+    pf.ranges_provider = ranges_snapshot
     errors = []
 
     partials = {}
@@ -1207,7 +1218,7 @@ def main():
         print(__doc__)
         return 1
     url = pos[0]
-    outdir = pos[1] if len(pos) > 1 else os.getcwd()
+    outdir = pos[1] if len(pos) > 1 else (r"F:\下载" if os.path.isdir(r"F:\下载") else os.getcwd())
     name = safe_name(pos[2] if len(pos) > 2 else guess_name(url))
     conns = max(1, min(32, int(opts.get("conns", 8))))
     seg_mb = float(opts.get("seg", 2))
