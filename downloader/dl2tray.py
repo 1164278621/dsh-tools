@@ -211,8 +211,34 @@ class TrayUI:
                 elif name == "close":
                     self.hide()
                 elif isinstance(name, tuple):
-                    self._task_action(name[1], name[0])
+                    if name[0] == "open_dir":
+                        self._open_download_dir()
+                    elif name[0] == "openfile":
+                        self._open_task_file(name[1])
+                    else:
+                        self._task_action(name[1], name[0])
                 break
+
+    def _open_download_dir(self):
+        try:
+            snap = self.manager.snapshot()
+            folder = snap.get("default_dir") or next((x.get("dir") for x in snap.get("items", []) if x.get("dir")), "")
+            if folder:
+                os.makedirs(folder, exist_ok=True)
+                os.startfile(folder)
+        except OSError:
+            pass
+
+    def _open_task_file(self, tid):
+        try:
+            snap = self.manager.snapshot()
+            task = next((x for x in snap.get("items", []) if x.get("id") == tid), None)
+            if task:
+                path = task.get("dest") or (task.get("files") or [{}])[0].get("path") or task.get("dir")
+                if path and os.path.exists(path):
+                    os.startfile(path)
+        except OSError:
+            pass
 
     def _on_motion(self, event):
         tid = None
@@ -411,6 +437,7 @@ class TrayUI:
         elif is_done:
             secs = max(0.1, (task.get("ended") or 0) - (task.get("started") or 0))
             tail = f"已完成 · {human(task.get('total') or task.get('done'))} · {secs:.1f} 秒"
+            actions = [("打开文件", "openfile", False)]
         else:
             tail = "已取消"
         right_cursor = right_edge
@@ -487,6 +514,8 @@ class TrayUI:
             actions = [("继续", "resume", False), ("取消", "cancel", True)]
         elif is_fail:
             actions = [("保留", "keep", False), ("删除", "cancel", True)] if state == "duplicate" else [("重试", "resume", False), ("取消", "cancel", True)]
+        elif is_done:
+            actions = [("打开文件", "openfile", False)]
         cursor = right_edge
         bf = _font("msyh", 12, True)
         if hovered:
@@ -501,6 +530,19 @@ class TrayUI:
                 self.hit[(action, task["id"])] = (x0, y0, x0 + bw2, y0 + bh2)
                 cursor = x0 - _s(8)
 
+    def _draw_open_dir_button(self, draw, W, H, pal):
+        """整个小窗右下角固定的“打开目录”入口。"""
+        bw, bh = _s(100), _s(28)
+        x1, y1 = W - _s(10), H - _s(8)
+        x0, y0 = x1 - bw, y1 - bh
+        draw.rounded_rectangle((x0, y0, x1, y1), radius=_s(9), fill=pal["accent_soft"])
+        ix, iy, iw, ih = x0 + _s(13), y0 + _s(7), _s(15), _s(12)
+        draw.rounded_rectangle((ix, iy + _s(3), ix + iw, iy + ih), radius=_s(2), fill=pal["accent"])
+        draw.rounded_rectangle((ix + _s(1), iy, ix + _s(8), iy + _s(7)), radius=_s(1), fill=pal["accent"])
+        draw.text((ix + iw + _s(8), y0 + bh // 2 - _s(1)), "打开目录", font=_font("msyh", 10, True),
+                  fill="#145fbf", anchor="lm")
+        self.hit[("open_dir", "")] = (x0, y0, x1, y1)
+
     def _render(self, snap):
         pal = self.palette
         items, _more, mode = self._items_to_show(snap)
@@ -513,7 +555,7 @@ class TrayUI:
         else:
             n = len(items)
             content_h = n * card_h + max(0, n - 1) * gap
-            H = max(_s(190), content_h + _s(20))
+            H = (_s(10) + _s(170) + _s(40)) if n == 1 else (content_h + _s(50))
         img = Image.new("RGB", (W, H), KEY_RGB)
         d = ImageDraw.Draw(img)
         d.rounded_rectangle((0, 0, W - 1, H - 1), radius=_s(11), fill=pal["bg"],
@@ -525,7 +567,7 @@ class TrayUI:
                    fill=pal["fg"], anchor="mm")
         else:
             content_h = len(items) * card_h + max(0, len(items) - 1) * gap
-            y = max(_s(10), (H - content_h) // 2)
+            y = _s(10)
             if len(items) == 1:
                 self._draw_single(d, pad, _s(10), W - 2 * pad, items[0], pal)
                 self.last_regions = [(pad, _s(10), W - pad, _s(180), items[0]["id"])]
@@ -534,6 +576,7 @@ class TrayUI:
                     self._draw_task(d, pad, y, W - 2 * pad, task, pal)
                     self.last_regions.append((pad, y, W - pad, y + card_h, task["id"]))
                     y += card_h + gap
+        self._draw_open_dir_button(d, W, H, pal)
         self._last_h = H
         self.photo = ImageTk.PhotoImage(img)
         self.canvas.configure(width=W, height=H)
