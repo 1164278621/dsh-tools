@@ -1083,7 +1083,8 @@ def run_video(url, outdir, opts):
     os.makedirs(tmp, exist_ok=True)
     env = dict(os.environ, TEMP=tmp, TMP=tmp, PYTHONIOENCODING="utf-8")
     # yt-dlp 是外部 exe，在这个沙箱里只能写工作区；先落到 C 盘暂存再挪走
-    stage = os.path.join(tmp, "video")
+    # 每次运行独立暂存目录；dl2d 会传入固定目录，暂停/重试时 yt-dlp 仍能续传自己的分片
+    stage = opts.get("video-stage") or os.path.join(tmp, "video", f"run-{os.getpid()}")
     os.makedirs(stage, exist_ok=True)
     ffbin = None
     for root, _dirs, files in os.walk(os.path.join(here, "ffmpeg")):
@@ -1091,7 +1092,9 @@ def run_video(url, outdir, opts):
             ffbin = root
             break
     cmd = [exe, "-P", stage, "-o", "%(title).100s [%(id)s].%(ext)s",
-           "-N", "8", "--newline", "--no-mtime", "--no-warnings"]
+           "-N", "8", "--newline", "--no-mtime", "--no-warnings",
+           "--progress-template",
+           "download:DL2VID %(progress.downloaded_bytes)s %(progress.total_bytes)s %(progress.total_bytes_estimate)s %(progress.speed)s"]
     if ffbin:
         cmd += ["--ffmpeg-location", ffbin, "--merge-output-format", "mp4"]
     else:
@@ -1104,29 +1107,62 @@ def run_video(url, outdir, opts):
         cmd += ["-x", "--audio-format", "m4a"]
     if "list" in opts:
         cmd += ["-F"]
+    for hk, hv in CUSTOM_HEADERS.items():
+        cmd += ["--add-header", f"{hk}: {hv}"]
     cmd.append(url)
     log("[video] " + url)
     before = set(os.listdir(stage))
-    rc = subprocess.call(cmd, env=env)
+    write_status(0, 0, 0, 0, 8, "running")
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            text=True, encoding="utf-8", errors="replace", bufsize=1, env=env)
+    def _num(tok):
+        try:
+            return max(0.0, float(tok))
+        except (TypeError, ValueError):
+            return 0.0
+    for line in proc.stdout:
+        print(line, end="", flush=True)
+        if line.startswith("DL2VID "):
+            p = line.split()
+            if len(p) >= 5:
+                done, total, est, speed = _num(p[1]), _num(p[2]), _num(p[3]), _num(p[4])
+                write_status(int(total or est), int(done), speed / 1048576.0, 0, 8, "running")
+    rc = proc.wait()
     if rc != 0:
         return rc
     if "list" in opts:      # 只是列清晰度，不会有文件产出
         return 0
-    moved = 0
+    produced = []
     for fn in os.listdir(stage):
         if fn in before or fn.endswith((".part", ".ytdl", ".temp")):
             continue
         src = os.path.join(stage, fn)
         dst = os.path.join(outdir, fn)
+        stem, ext = os.path.splitext(fn)
+        n = 1
+        while os.path.exists(dst):
+            dst = os.path.join(outdir, f"{stem} ({n}){ext}")
+            n += 1
         try:
             import shutil
             shutil.move(src, dst)
             log(f"[video] 已保存：{dst}（{human(os.path.getsize(dst))}）")
-            moved += 1
+            produced.append({"path": dst, "size": os.path.getsize(dst)})
         except Exception as e:
             log(f"[video] 移动失败 {fn}：{type(e).__name__}: {e}（文件留在 {stage}）")
-    if not moved:
+    if not produced:
         log(f"[video] 没有新文件产出，去 {stage} 看看")
+    else:
+        final_total = sum(x["size"] for x in produced)
+        write_status(final_total, final_total, 0, 0, 8, "done")
+    if opts.get("result-file"):
+        try:
+            res_tmp = opts["result-file"] + ".tmp"
+            with open(res_tmp, "w", encoding="utf-8") as f:
+                json.dump({"ok": bool(produced), "rc": rc, "files": produced}, f, ensure_ascii=False)
+            os.replace(res_tmp, opts["result-file"])
+        except OSError as e:
+            log(f"[video] 写结果清单失败：{type(e).__name__}: {e}")
     return 0
 
 

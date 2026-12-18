@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import queue
 import secrets
+import shutil
 import subprocess
 import sys
 import threading
@@ -124,6 +125,7 @@ class Manager:
             t.pop("pid", None)
             t.pop("_pause_requested", None)
             t.pop("_cancel_requested", None)
+            t.setdefault("kind", "file")
             if t.get("state") == "running":
                 t["state"] = "queued"   # 上次助手崩溃/关机时丢下的进程：自动重新排队续传
                 t.update({"speed": 0, "exit_code": None, "error": ""})
@@ -154,6 +156,13 @@ class Manager:
 
     @staticmethod
     def _cleanup_files(t):
+        if t.get("kind") == "video":
+            shutil.rmtree(RUNTIME / "video" / t["id"], ignore_errors=True)
+            try:
+                (RUNTIME / f"{t['id']}.video.json").unlink()
+            except OSError:
+                pass
+            return
         for p in (t["dest"], t["dest"] + ".part", t["dest"] + ".part.dl2state",
                   t["dest"] + ".dl2state"):
             try:
@@ -171,21 +180,43 @@ class Manager:
                 pass
         t["header_file"] = ""
 
-    def add(self, payload):
+    @staticmethod
+    def _terminate_process(proc):
+        if proc is None:
+            return
+        if os.name == "nt":
+            try:
+                subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5,
+                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                return
+            except Exception:
+                pass
+        try:
+            proc.terminate()
+        except OSError:
+            pass
+
+    def add(self, payload, kind="file"):
         url = str(payload.get("url") or "").strip()
         u = urllib.parse.urlsplit(url)
         if u.scheme.lower() not in ("http", "https") or not u.hostname:
             raise ValueError("只支持 http/https 下载链接")
         folder = os.path.abspath(str(payload.get("dir") or DEFAULT_DIR))
         os.makedirs(folder, exist_ok=True)
-        name = dl2.safe_name(str(payload.get("filename") or dl2.guess_name(url)))
+        if kind == "video":
+            name = dl2.safe_name(str(payload.get("title") or payload.get("filename") or "视频下载"))
+        else:
+            kind = "file"
+            name = dl2.safe_name(str(payload.get("filename") or dl2.guess_name(url)))
         headers = _valid_headers(payload.get("headers"))
         tid = secrets.token_hex(5)
         with self.wake:
             reserved = {os.path.normcase(t["dest"]) for t in self.tasks.values()
-                        if t["state"] in ("queued", "running", "paused")}
-            dest = unique_path(folder, name, reserved)
-            task = {"id": tid, "url": url, "name": os.path.basename(dest), "dir": folder,
+                        if t.get("kind", "file") == "file" and t["dest"]
+                        and t["state"] in ("queued", "running", "paused")}
+            dest = "" if kind == "video" else unique_path(folder, name, reserved)
+            task = {"id": tid, "kind": kind, "url": url, "name": name if kind == "video" else os.path.basename(dest), "dir": folder,
                     "dest": dest, "state": "queued", "created": time.time(), "started": 0,
                     "ended": 0, "total": 0, "done": 0, "speed": 0, "conns": 0,
                     "conns_total": 0, "sources": [], "exit_code": None, "error": "",
@@ -208,9 +239,9 @@ class Manager:
         total, done = int(t.get("total") or 0), int(t.get("done") or 0)
         speed = float(t.get("speed") or 0)
         pct = (done / total * 100.0) if total else (100.0 if t.get("state") == "done" else 0.0)
-        return {k: t.get(k) for k in ("id", "url", "name", "dir", "dest", "state", "created",
+        return {k: t.get(k, "file" if k == "kind" else None) for k in ("id", "kind", "url", "name", "dir", "dest", "state", "created",
                                       "started", "ended", "total", "done", "speed", "conns",
-                                      "conns_total", "sources", "exit_code", "error")} | {
+                                      "conns_total", "sources", "exit_code", "error", "files")} | {
             "pct": round(min(100.0, pct), 2),
             "eta": round((total - done) / 1048576.0 / speed) if speed > 0.05 and total > done else None,
         }
@@ -262,10 +293,7 @@ class Manager:
                         t["_pause_requested"] = True
                         proc = self.procs.get(tid)
                         if proc is not None:
-                            try:
-                                proc.terminate()
-                            except OSError:
-                                pass
+                            self._terminate_process(proc)
                 elif state != "paused":
                     raise ValueError("当前状态不能暂停")
             elif action == "resume":
@@ -292,10 +320,7 @@ class Manager:
                         t["_cancel_requested"] = True
                         proc = self.procs.get(tid)
                         if proc is not None:
-                            try:
-                                proc.terminate()
-                            except OSError:
-                                pass
+                            self._terminate_process(proc)
                 elif state in ("paused", "failed"):
                     t.update({"state": "canceled", "ended": time.time(), "speed": 0})
                     self._cleanup_files(t)
@@ -336,8 +361,20 @@ class Manager:
     def _run(self, t):
         tid = t["id"]
         log_path = RUNTIME / f"{tid}.log"
-        cmd = [sys.executable, "-u", str(HERE / "dl2.py"), t["url"], t["dir"], t["name"],
-               "--conns=8", "--no-checksum"]
+        is_video = t.get("kind") == "video"
+        result_path = RUNTIME / f"{tid}.video.json"
+        if is_video:
+            video_stage = RUNTIME / "video" / tid
+            video_stage.mkdir(parents=True, exist_ok=True)
+            try:
+                result_path.unlink()
+            except OSError:
+                pass
+            cmd = [sys.executable, "-u", str(HERE / "dl2.py"), t["url"], t["dir"], "--video",
+                   f"--video-stage={video_stage}", f"--result-file={result_path}"]
+        else:
+            cmd = [sys.executable, "-u", str(HERE / "dl2.py"), t["url"], t["dir"], t["name"],
+                   "--conns=8", "--no-checksum"]
         if t.get("header_file"):
             cmd.append("--headers-file=" + t["header_file"])
         proc = None
@@ -378,7 +415,17 @@ class Manager:
                             if k in st:
                                 t[k] = st[k]
                 rc = proc.returncode
-                ok = rc == 0 and os.path.isfile(t["dest"])
+                produced = None
+                if is_video:
+                    try:
+                        res = json.loads(result_path.read_text(encoding="utf-8"))
+                        produced = res.get("files") or []
+                    except Exception:
+                        produced = []
+                    ok = (rc == 0 and bool(produced)
+                          and all(os.path.isfile(x.get("path", "")) for x in produced))
+                else:
+                    ok = rc == 0 and os.path.isfile(t["dest"])
                 error = ""
                 if not ok:
                     try:
@@ -392,7 +439,18 @@ class Manager:
                     t["speed"] = 0
                     if ok:
                         t["state"] = "done"
-                        t["done"] = t["total"] = os.path.getsize(t["dest"])
+                        if is_video:
+                            t["files"] = [x["path"] for x in produced]
+                            t["dest"] = produced[0]["path"]
+                            t["name"] = os.path.basename(t["dest"])
+                            t["done"] = t["total"] = sum(int(x.get("size") or 0) for x in produced)
+                            shutil.rmtree(RUNTIME / "video" / tid, ignore_errors=True)
+                            try:
+                                result_path.unlink()
+                            except OSError:
+                                pass
+                        else:
+                            t["done"] = t["total"] = os.path.getsize(t["dest"])
                     elif t.get("_cancel_requested"):
                         t["state"] = "canceled"
                         self._cleanup_files(t)
@@ -489,6 +547,13 @@ def make_handler(manager, token):
             if path == "/api/download":
                 try:
                     t = manager.add(body if isinstance(body, dict) else {})
+                    self._send(202, {"ok": True, "task": t})
+                except (ValueError, OSError) as e:
+                    self._send(400, {"ok": False, "error": str(e)})
+                return
+            if path == "/api/video":
+                try:
+                    t = manager.add(body if isinstance(body, dict) else {}, kind="video")
                     self._send(202, {"ok": True, "task": t})
                 except (ValueError, OSError) as e:
                     self._send(400, {"ok": False, "error": str(e)})

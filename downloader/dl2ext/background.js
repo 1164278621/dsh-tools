@@ -4,6 +4,117 @@ const API = (self.DL2_CONFIG && self.DL2_CONFIG.api) || "http://127.0.0.1:8765";
 const TOKEN = (self.DL2_CONFIG && self.DL2_CONFIG.token) || "";
 const ALARM = "dl2-progress";
 const bypassUrls = new Set();
+const SNIFF_KEY = "dl2-sniff-v1";
+const SNIFF_MAX = 20;
+let sniffByTab = null;
+let sniffLoad = null;
+let sniffSaveTimer = null;
+let sniffBadgeTimer = null;
+
+async function sniffMap() {
+  if (sniffByTab) return sniffByTab;
+  if (!sniffLoad) {
+    sniffLoad = chrome.storage.session.get(SNIFF_KEY).then(got => {
+      sniffByTab = got[SNIFF_KEY] || {};
+      return sniffByTab;
+    });
+  }
+  return sniffLoad;
+}
+
+function sniffKind(raw, mime) {
+  let u;
+  try { u = new URL(raw); } catch { return null; }
+  if (!/^https?:$/.test(u.protocol)) return null;
+  const p = u.pathname.toLowerCase();
+  const m = String(mime || "").split(";")[0].trim().toLowerCase();
+  if (m === "text/html" || m === "application/json" || m === "application/xml") return null;
+  if (p.endsWith(".m3u8") || ["application/vnd.apple.mpegurl", "application/x-mpegurl", "audio/mpegurl"].includes(m)) return "hls";
+  if (p.endsWith(".mpd") || m === "application/dash+xml") return "dash";
+  if (/\.(mp4|m4v|webm|mkv|mov|flv|avi|wmv|mpe?g)$/.test(p)) return "video";
+  // HLS 的 .ts/.m4s 分片会刷屏，只收整段视频 MIME，不要 video/mp2t 分片
+  if (m.startsWith("video/") && m !== "video/mp2t" && m !== "video/iso.segment") return "video";
+  return null;
+}
+
+function sniffLabel(u, kind) {
+  try {
+    const base = decodeURIComponent(u.pathname.split("/").pop() || "");
+    if (base) return base.slice(0, 90);
+  } catch { /* 非法转义就用默认标题 */ }
+  return kind === "hls" ? "HLS 视频" : kind === "dash" ? "DASH 视频" : "网页视频";
+}
+
+function saveSniffSoon() {
+  clearTimeout(sniffSaveTimer);
+  sniffSaveTimer = setTimeout(() => {
+    sniffSaveTimer = null;
+    if (sniffByTab) chrome.storage.session.set({ [SNIFF_KEY]: sniffByTab }).catch(() => {});
+  }, 150);
+}
+
+function sniffBadgeSoon() {
+  clearTimeout(sniffBadgeTimer);
+  sniffBadgeTimer = setTimeout(() => { updateBadge().catch(() => {}); }, 250);
+}
+
+async function rememberSniff(details, mime) {
+  const kind = sniffKind(details.url, mime);
+  if (!kind || details.tabId < 0) return;
+  const m = await sniffMap();
+  const key = String(details.tabId);
+  const arr = m[key] || [];
+  let u;
+  try { u = new URL(details.url); } catch { return; }
+  const label = sniffLabel(u, kind);
+  const old = arr.find(x => x.url === details.url);
+  if (old) {
+    if (old.kind === kind) return;
+    old.kind = kind;
+    old.label = label;
+    old.ts = Date.now();
+  } else {
+    arr.unshift({ url: details.url, kind, label, ts: Date.now() });
+    if (arr.length > SNIFF_MAX) arr.length = SNIFF_MAX;
+  }
+  m[key] = arr;
+  saveSniffSoon();
+  sniffBadgeSoon();
+}
+
+async function sniffList(tabId) {
+  const m = await sniffMap();
+  const rank = { hls: 0, dash: 1, video: 2 };
+  return [...(m[String(tabId)] || [])].sort((a, b) => (rank[a.kind] ?? 9) - (rank[b.kind] ?? 9) || b.ts - a.ts);
+}
+
+chrome.webRequest.onBeforeRequest.addListener(details => {
+  if (details.tabId < 0) return;
+  sniffMap().then(m => {
+    if (m[String(details.tabId)]) {
+      delete m[String(details.tabId)];
+      saveSniffSoon();
+      sniffBadgeSoon();
+    }
+  }).catch(() => {});
+}, { urls: ["<all_urls>"], types: ["main_frame"] });
+
+chrome.webRequest.onHeadersReceived.addListener(details => {
+  if (details.tabId < 0) return;
+  if (details.statusCode < 200 || details.statusCode >= 300) return;
+  let mime = "";
+  for (const h of details.responseHeaders || []) {
+    if (h.name && h.name.toLowerCase() === "content-type") { mime = h.value || ""; break; }
+  }
+  rememberSniff(details, mime).catch(() => {});
+}, { urls: ["<all_urls>"], types: ["media", "xmlhttprequest", "other"] }, ["responseHeaders"]);
+
+chrome.tabs.onRemoved.addListener(tabId => {
+  if (!sniffByTab || !sniffByTab[String(tabId)]) return;
+  delete sniffByTab[String(tabId)];
+  saveSniffSoon();
+});
+chrome.tabs.onActivated.addListener(() => sniffBadgeSoon());
 
 async function api(path, opts = {}) {
   const ctl = new AbortController();
@@ -51,8 +162,16 @@ async function updateBadge() {
       await chrome.action.setBadgeText({ text: "!" });
       await chrome.action.setTitle({ title: `dl2 · ${s.failed} 个任务失败` });
     } else {
-      await chrome.action.setBadgeText({ text: "" });
-      await chrome.action.setTitle({ title: "dl2 下载 · 空闲" });
+      const tabs = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+      const vids = tabs.length ? await sniffList(tabs[0].id) : [];
+      if (vids.length) {
+        await chrome.action.setBadgeBackgroundColor({ color: "#7b3fb3" });
+        await chrome.action.setBadgeText({ text: vids.length > 9 ? "9+" : String(vids.length) });
+        await chrome.action.setTitle({ title: `dl2 · 发现 ${vids.length} 个视频，点我查看` });
+      } else {
+        await chrome.action.setBadgeText({ text: "" });
+        await chrome.action.setTitle({ title: "dl2 下载 · 空闲" });
+      }
     }
   } catch {
     await chrome.action.setBadgeText({ text: "!" });
@@ -82,6 +201,24 @@ async function createTask(payload) {
   const r = await api("/api/download", { method: "POST", body: JSON.stringify(payload) });
   const j = await r.json().catch(() => ({}));
   if (!r.ok || !j.ok) throw new Error(j.error || "本地后台返回 " + r.status);
+  return j.task;
+}
+
+async function startVideoDownload(msg) {
+  const url = String(msg.url || "");
+  if (!/^https?:\/\//i.test(url)) throw new Error("不支持的视频链接");
+  const pageUrl = /^https?:\/\//i.test(msg.pageUrl || "") ? msg.pageUrl : "";
+  const headers = { "User-Agent": navigator.userAgent, "Accept-Language": navigator.language || "zh-CN" };
+  const cookie = await cookieHeaderFor(url, pageUrl || undefined);
+  if (cookie) headers.Cookie = cookie;
+  if (pageUrl) headers.Referer = pageUrl;
+  const r = await api("/api/video", {
+    method: "POST",
+    body: JSON.stringify({ url, title: String(msg.title || "视频下载").slice(0, 120), headers })
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok || !j.ok) throw new Error(j.error || "本地后台返回 " + r.status);
+  await updateBadge().catch(() => {});
   return j.task;
 }
 
@@ -151,6 +288,20 @@ chrome.runtime.onInstalled.addListener(setup);
 chrome.runtime.onStartup.addListener(setup);
 chrome.alarms.onAlarm.addListener((a) => { if (a.name === ALARM) updateBadge(); });
 chrome.downloads.onCreated.addListener((item) => { onCreated(item).catch(() => {}); });
+
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (!msg || typeof msg !== "object") return;
+  if (msg.type === "dl2-sniff-list") {
+    sniffList(msg.tabId).then(items => sendResponse({ ok: true, items }))
+      .catch(e => sendResponse({ ok: false, items: [], error: String(e && e.message || e) }));
+    return true;
+  }
+  if (msg.type === "dl2-video-download") {
+    startVideoDownload(msg).then(task => sendResponse({ ok: true, task }))
+      .catch(e => sendResponse({ ok: false, error: String(e && e.message || e) }));
+    return true;
+  }
+});
 
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   if (info.menuItemId !== "dl2-download-link" || !/^https?:\/\//i.test(info.linkUrl || "")) return;
