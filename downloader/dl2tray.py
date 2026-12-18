@@ -291,7 +291,7 @@ class TrayUI:
         y = max(0, bottom - h - _s(10))
         self.win.geometry(f"{w}x{h}+{x}+{y}")
 
-    def _items_to_show(self, snap, max_cards=3):
+    def _items_to_show(self, snap, max_cards=7):
         items = snap.get("items", [])
         order = {"running": 0, "queued": 1, "paused": 2, "failed": 3, "duplicate": 4}
         active = [x for x in items if x["state"] in order]
@@ -299,10 +299,9 @@ class TrayUI:
             active.sort(key=lambda x: (order[x["state"]], x.get("created", 0)))
             more = max(0, len(active) - max_cards)
             return active[:max_cards], more, "active"
-        now = snap.get("now", time.time())
-        recent = [x for x in items if x["state"] == "done" and now - (x.get("ended") or 0) < 20]
+        recent = [x for x in items if x["state"] == "done"]
         recent.sort(key=lambda x: x.get("ended", 0))
-        return recent[-2:], 0, "recent" if recent else "empty"
+        return recent[-max_cards:], max(0, len(recent) - max_cards), "recent" if recent else "empty"
 
     def _draw_button(self, draw, text, right, y, pal, action, tid, danger=False):
         f = _font("msyh", 12)
