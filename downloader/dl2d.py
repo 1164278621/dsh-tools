@@ -319,6 +319,10 @@ class Manager:
                 self.queue.append(tid)
                 log(f"继续 {tid} {t['name']}")
                 self.wake.notify_all()
+            elif action == "keep":
+                if state != "duplicate":
+                    raise ValueError("只有待确认的重复文件可以保留")
+                t.update({"state": "done", "duplicate_of": "", "warning": "", "error": ""})
             elif action == "cancel":
                 if state == "queued":
                     try:
@@ -340,6 +344,22 @@ class Manager:
                     self._drop_header(t)
                 elif state != "canceled":
                     raise ValueError("当前状态不能取消")
+            elif action == "delete":
+                if state not in ("done", "failed", "canceled", "duplicate"):
+                    raise ValueError("下载中的任务先取消再删除")
+                for fp in (t.get("files") or [t.get("dest")]):
+                    if fp:
+                        try:
+                            os.remove(fp)
+                        except OSError:
+                            pass
+                self._cleanup_files(t)
+                self._drop_header(t)
+                self.tasks.pop(tid, None)
+                if tid in self.order:
+                    self.order.remove(tid)
+                self._save_locked()
+                return self.public(t)
             else:
                 raise ValueError("未知操作")
             self._save_locked()
@@ -493,8 +513,9 @@ class Manager:
                                     except OSError:
                                         continue
                                 if other_hash == digest:
+                                    t["state"] = "duplicate"
                                     t["duplicate_of"] = other["name"]
-                                    t["warning"] = f"已存在相同内容文件「{other['name']}」（SHA-256 一致），新副本仍已保留"
+                                    t["warning"] = f"发现重复文件：与「{other['name']}」SHA-256 校验一致"
                                     break
                     elif t.get("_cancel_requested"):
                         t["state"] = "canceled"
@@ -683,6 +704,26 @@ def make_handler(manager, token):
                 try:
                     os.makedirs(DEFAULT_DIR, exist_ok=True)
                     os.startfile(DEFAULT_DIR)
+                    self._send(200, {"ok": True})
+                except OSError as e:
+                    self._send(500, {"ok": False, "error": str(e)})
+                return
+            if path == "/api/reveal":
+                tid = str((body or {}).get("id") or "") if isinstance(body, dict) else ""
+                with manager.lock:
+                    t = manager.tasks.get(tid)
+                if t is None:
+                    self._send(404, {"ok": False, "error": "任务不存在"})
+                    return
+                target = t.get("dest") or t.get("dir") or DEFAULT_DIR
+                try:
+                    if os.path.isfile(target):
+                        subprocess.Popen(["explorer.exe", "/select," + os.path.normpath(target)])
+                    elif os.path.isdir(target):
+                        os.startfile(target)
+                    else:
+                        os.makedirs(DEFAULT_DIR, exist_ok=True)
+                        os.startfile(DEFAULT_DIR)
                     self._send(200, {"ok": True})
                 except OSError as e:
                     self._send(500, {"ok": False, "error": str(e)})

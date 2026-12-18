@@ -332,8 +332,8 @@ class TrayUI:
             tail = "已暂停 · " + human(task.get("done"))
             actions = [("继续", "resume", False), ("取消", "cancel", True)]
         elif is_fail:
-            tail = task.get("error") or "下载失败"
-            actions = [("取消", "cancel", True)] if state == "duplicate" else [("重试", "resume", False), ("取消", "cancel", True)]
+            tail = task.get("warning") or task.get("error") or "下载失败"
+            actions = [("保留", "keep", False), ("删除", "cancel", True)] if state == "duplicate" else [("重试", "resume", False), ("取消", "cancel", True)]
         elif is_done:
             secs = max(0.1, (task.get("ended") or 0) - (task.get("started") or 0))
             tail = f"已完成 · {human(task.get('total') or task.get('done'))} · {secs:.1f} 秒"
@@ -461,7 +461,7 @@ class TrayUI:
                     pass
             snap = self.manager.snapshot()
             self.last_snap = snap
-            dups = {x["id"]: x for x in snap.get("items", []) if x.get("duplicate_of")}
+            dups = {x["id"]: x for x in snap.get("items", []) if x.get("state") == "duplicate"}
             fresh = [x for tid, x in dups.items() if tid not in self._seen_duplicate]
             self._seen_duplicate = set(dups)
             if fresh:

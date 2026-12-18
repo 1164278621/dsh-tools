@@ -43,6 +43,18 @@
   .vbtn { flex:none; border:0; border-radius:6px; padding:5px 10px; font-size:11px; color:#fff; background:#6a47b3; cursor:pointer; }
   .vbtn.done { background:#16804a; }
   .vbtn:disabled { opacity:.6; }
+  .item { border-radius:8px; margin:0 6px; padding:11px 10px 10px; transition:background .12s; }
+  .item:hover, .item:focus-within { background:#f2f2f2; }
+  .row-actions { flex:none; display:flex; gap:2px; align-self:center; opacity:0; pointer-events:none; transition:opacity .12s; }
+  .item:hover .row-actions, .item:focus-within .row-actions { opacity:1; pointer-events:auto; }
+  .row-actions button { border:0; width:30px; height:30px; border-radius:6px; background:transparent; color:#2d2d2d; display:grid; place-items:center; cursor:pointer; padding:0; }
+  .row-actions button:hover { background:#e3e3e3; }
+  .row-actions button:disabled { opacity:.28; cursor:default; }
+  .row-actions svg { width:18px; height:18px; display:block; }
+  .duplicate-choices { flex:none; display:flex; gap:7px; align-self:center; margin-left:4px; }
+  .duplicate-choices button { border:0; border-radius:6px; padding:5px 10px; font:inherit; font-size:11.5px; cursor:pointer; white-space:nowrap; }
+  .choice-keep { background:#e2efff; color:#155fbf; }
+  .choice-del { background:#f4e8e5; color:#9e3b2d; }
 </style></head>
 <body>
   <header class="top">

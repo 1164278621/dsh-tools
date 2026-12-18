@@ -2,6 +2,8 @@ const API = (self.DL2_CONFIG && self.DL2_CONFIG.api) || "http://127.0.0.1:8765";
 const TOKEN = (self.DL2_CONFIG && self.DL2_CONFIG.token) || "";
 const $ = id => document.getElementById(id);
 const FILE_ICON = '<svg viewBox="0 0 32 32" aria-hidden="true"><path fill="currentColor" d="M7 3.5h11.5L25 10v17a1.5 1.5 0 0 1-1.5 1.5h-16A1.5 1.5 0 0 1 6 27V5a1.5 1.5 0 0 1 1-1.5Z"/><path fill="#fff" fill-opacity=".72" d="M18.5 4.5v5a1.5 1.5 0 0 0 1.5 1.5h5Z"/></svg>';
+const FOLDER_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 6.5a2 2 0 0 1 2-2h4.6l2 2.2h6.4a2 2 0 0 1 2 2v8.8a2 2 0 0 1-2 2h-15a2 2 0 0 1-2-2V6.5Z"/></svg>';
+const TRASH_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 7h14M9 7V4.8h6V7m-8 0 .9 12.2h8.2L17 7M10 10.5v5M14 10.5v5"/></svg>';
 
 function human(n) {
   n = Number(n || 0);
@@ -29,7 +31,7 @@ function taskCard(t) {
     sub.textContent = `${human(t.done)} / ${t.total ? human(t.total) : "…"} · ${(t.speed || 0).toFixed(2)} MB/s`;
   } else if (t.state === "queued") sub.textContent = "正在等待下载";
   else if (t.state === "paused") sub.textContent = `已暂停 · ${human(t.done)} / ${t.total ? human(t.total) : "…"}`;
-  else if (t.state === "duplicate") sub.textContent = t.error || "已下载过相同文件，新副本已删除";
+  else if (t.state === "duplicate") sub.textContent = t.warning || t.error || "发现内容相同的文件，请选择保留或删除";
   else if (t.state === "failed") sub.textContent = t.error || "下载失败";
   else if (t.state === "done") sub.textContent = t.exists === false ? "已删除" : (t.warning || "已完成");
   else sub.textContent = "已取消";
@@ -43,10 +45,25 @@ function taskCard(t) {
   if (t.state === "running" || t.state === "queued") add("暂停", "pause", false);
   if (t.state === "paused") add("继续", "resume", false);
   if (t.state === "failed") add("重试", "resume", false);
-  if (t.state === "duplicate") add("知道了", "cancel", true);
   if (["running", "queued", "paused", "failed"].includes(t.state)) add("取消", "cancel", true);
   if (actions.children.length) body.append(actions);
   item.append(icon, body);
+  if (t.state === "duplicate") {
+    const choices = document.createElement("div"); choices.className = "duplicate-choices";
+    const keep = document.createElement("button"); keep.type = "button"; keep.className = "choice-keep"; keep.textContent = "保留";
+    keep.addEventListener("click", () => doAction(t.id, "keep"));
+    const del = document.createElement("button"); del.type = "button"; del.className = "choice-del"; del.textContent = "删除";
+    del.addEventListener("click", () => doAction(t.id, "cancel"));
+    choices.append(keep, del); item.append(choices);
+  } else if (t.state === "done") {
+    const tools = document.createElement("div"); tools.className = "row-actions";
+    const show = document.createElement("button"); show.type = "button"; show.title = "打开所在文件夹"; show.setAttribute("aria-label", "打开所在文件夹"); show.innerHTML = FOLDER_ICON;
+    show.disabled = t.exists === false;
+    show.addEventListener("click", async () => { try { await request("/api/reveal", { method: "POST", body: JSON.stringify({ id: t.id }) }); } catch (e) { $("err").textContent = e.message; } });
+    const del = document.createElement("button"); del.type = "button"; del.title = "删除"; del.setAttribute("aria-label", "删除"); del.innerHTML = TRASH_ICON;
+    del.addEventListener("click", () => doAction(t.id, "delete"));
+    tools.append(show, del); item.append(tools);
+  }
   return item;
 }
 async function request(path, opts = {}) {
