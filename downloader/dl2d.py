@@ -26,6 +26,7 @@ RUNTIME = HERE / "tmp" / "dl2d"
 TOKEN_FILE = RUNTIME / "token.txt"
 LOG_FILE = RUNTIME / "daemon.log"
 STATUS_DIR = HERE / "tmp" / "dl2-status"
+UI_DIR = HERE / "dl2ui"
 DEFAULT_PORT = 8765
 DEFAULT_DIR = str(Path.home() / "Downloads")
 MAX_PARALLEL = 2
@@ -258,6 +259,7 @@ class Manager:
         return {"ok": True, "service": "dl2d", "pid": os.getpid(), "port": self.port,
                 "now": time.time(), "items": items[-60:], "active": len(active),
                 "queued": len(waiting), "paused": len(paused), "failed": len(failed),
+                "max_parallel": self.max_parallel, "default_dir": DEFAULT_DIR,
                 "total_speed": round(sum(x["speed"] or 0 for x in active), 2),
                 "browser_connected": time.time() - self.last_browser_ping < 90,
                 "overall": {"done": done, "total": total,
@@ -511,11 +513,64 @@ def make_handler(manager, token):
                 return False
             return True
 
+        def _send_raw(self, code, data, ctype):
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            self.wfile.write(data)
+
         def do_OPTIONS(self):
             self._send(204, {})
 
         def do_GET(self):
             path = urllib.parse.urlsplit(self.path).path
+            if path in ("/", "/ui", "/ui/"):
+                try:
+                    data = (UI_DIR / "index.html").read_bytes()
+                except OSError:
+                    self._send(404, {"ok": False, "error": "dashboard not built"})
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Frame-Options", "SAMEORIGIN")
+                self.send_header("Content-Security-Policy",
+                                 "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+                                 "font-src 'self' data:; script-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'")
+                self.end_headers()
+                self.wfile.write(data)
+                return
+            if path == "/ui/config.js":
+                data = ("window.DL2_TOKEN = " + json.dumps(token) + ";\n").encode("utf-8")
+                self._send_raw(200, data, "text/javascript; charset=utf-8")
+                return
+            if path == "/favicon.svg":
+                try:
+                    self._send_raw(200, (UI_DIR / "favicon.svg").read_bytes(), "image/svg+xml")
+                except OSError:
+                    self._send(404, {"ok": False, "error": "not found"})
+                return
+            if path.startswith("/assets/"):
+                asset_root = (UI_DIR / "assets").resolve()
+                candidate = (asset_root / urllib.parse.unquote(path[len("/assets/"):])).resolve()
+                try:
+                    candidate.relative_to(asset_root)
+                except ValueError:
+                    self._send(404, {"ok": False, "error": "not found"})
+                    return
+                ctype = {".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
+                         ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg",
+                         ".jpeg": "image/jpeg", ".woff2": "font/woff2", ".woff": "font/woff",
+                         ".json": "application/json"}.get(candidate.suffix.lower(), "application/octet-stream")
+                try:
+                    self._send_raw(200, candidate.read_bytes(), ctype)
+                except OSError:
+                    self._send(404, {"ok": False, "error": "not found"})
+                return
             if path == "/api/health":
                 self._send(200, {"ok": True, "service": "dl2d", "version": 1,
                                  "pid": os.getpid(), "port": manager.port})

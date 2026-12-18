@@ -123,11 +123,21 @@ def _task_icon(active, pct, state):
     return img.resize((32, 32), Image.Resampling.LANCZOS)
 
 
-def _open_details():
-    pyw = Path(sys.executable).with_name("pythonw.exe")
-    exe = str(pyw if pyw.exists() else sys.executable)
+def _open_details(port=8765):
+    """打开本机管理台：SoybeanAdmin 模板界面，由 dl2d 同源提供。"""
+    import webbrowser
+    url = f"http://127.0.0.1:{port}/"
+    candidates = []
+    for env in ("ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA"):
+        base = os.environ.get(env)
+        if base:
+            candidates.append(Path(base) / "Microsoft" / "Edge" / "Application" / "msedge.exe")
     try:
-        subprocess.Popen([exe, str(HERE / "dl2gui.py")], cwd=str(HERE))
+        for exe in candidates:
+            if exe.is_file():
+                subprocess.Popen([str(exe), f"--app={url}", "--window-size=1440,980"])
+                return
+        webbrowser.open(url)
     except Exception:
         pass
 
@@ -164,7 +174,7 @@ class TrayUI:
     def _make_icon(self):
         menu = pystray.Menu(
             pystray.MenuItem("打开下载进度", lambda i, x: self._cmd("toggle"), default=True),
-            pystray.MenuItem("打开详细面板", lambda i, x: self._cmd("details")),
+            pystray.MenuItem("打开下载管理台", lambda i, x: self._cmd("details")),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("退出 dl2 下载助手", lambda i, x: self._cmd("quit")),
         )
@@ -192,7 +202,7 @@ class TrayUI:
         for name, (x0, y0, x1, y1) in self.hit.items():
             if x0 <= event.x <= x1 and y0 <= event.y <= y1:
                 if name == "details":
-                    _open_details()
+                    _open_details(self.port)
                 elif name == "close":
                     self.hide()
                 elif isinstance(name, tuple):
@@ -412,8 +422,8 @@ class TrayUI:
         d.ellipse((pad, fy + _s(19), pad + _s(7), fy + _s(26)), fill=pal["ok"] if connected else pal["dim"])
         d.text((pad + _s(12), fy + _s(14)), "Edge 浏览器接管中" if connected else "Edge 浏览器未连接",
                font=_font("msyh", 9.5), fill=pal["dim"])
-        d.text((W - pad, fy + _s(14)), "打开详细面板 ↗", font=_font("msyh", 10), fill=pal["accent"], anchor="ra")
-        self.hit["details"] = (W - pad - _s(116), fy + _s(4), W - pad + _s(4), fy + _s(38))
+        d.text((W - pad, fy + _s(14)), "打开下载管理台 ↗", font=_font("msyh", 10), fill=pal["accent"], anchor="ra")
+        self.hit["details"] = (W - pad - _s(126), fy + _s(4), W - pad + _s(4), fy + _s(38))
 
         self.photo = ImageTk.PhotoImage(img)
         self.canvas.configure(width=W, height=H)
@@ -465,7 +475,7 @@ class TrayUI:
                 if cmd == "toggle":
                     self.hide() if self.visible else self.show()
                 elif cmd == "details":
-                    _open_details()
+                    _open_details(self.port)
                 elif cmd == "quit":
                     if self.manager.request_exit():
                         self._finish()

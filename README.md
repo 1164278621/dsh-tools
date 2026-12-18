@@ -12,6 +12,7 @@
 |  | `dl2q.py` | 批量队列：清单一行一个任务，并发 + 重试 |
 |  | `dl2d.py` / `dl2tray.py` | 后台助手：本地队列/API、系统托盘图标、右下角进度面板、暂停/继续/取消/重试、队列持久化与重启续传、开机启动；需要 `pystray` + `Pillow`（仅 Windows 托盘需要） |
 |  | `dl2ext/` | Edge/Chrome MV3 扩展：接管默认下载（带 Cookie/Referer/UA）、工具栏进度弹窗与暂停/继续/取消/重试、**HLS/DASH/直链视频嗅探**、链接右键 dl2 下载；见 `downloader/README.md` |
+|  | `dl2ui/` / `dl2ui.py` | **下载管理中心**：基于 MIT 开源的 [SoybeanAdmin](https://github.com/soybeanjs/soybean-admin) 定制，dl2d 在 `http://127.0.0.1:8765/` 提供；托盘“打开下载管理台”用 Edge 应用窗打开。真实队列/操作/视频任务/快速新建，不含模板 demo 数据或账号登录 |
 | `lint/` | `md_lint.py` | Markdown 体检：字数、BOM、禁用符号、重复段、表格列数 |
 |  | `insert_u.py` | 「只增不改」插块：幂等 + 还原校验 + 备份 |
 |  | `script_health.ps1` | 脚本树体检：py 语法、ps1 解析、编码、明文 key、.cmd 入口 |
