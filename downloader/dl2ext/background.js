@@ -247,44 +247,65 @@ async function fallbackDownload(url, filename) {
   } catch { /* 浏览器也接不住就只能算了 */ }
 }
 
+function nameFromDisposition(cd) {
+  if (!cd) return "";
+  let m = /filename\*\s*=\s*(?:UTF-8|utf-8)?''([^;]+)/i.exec(cd);
+  if (m) { try { return decodeURIComponent(m[1].trim().replace(/^"|"$/g, "")); } catch { /* 用普通 filename */ } }
+  m = /filename\s*=\s*"([^"]+)"/i.exec(cd) || /filename\s*=\s*([^;]+)/i.exec(cd);
+  if (!m) return "";
+  const v = m[1].trim().replace(/^"|"$/g, "");
+  try { return decodeURIComponent(v); } catch { return v; }
+}
+
+async function probeDownloadName(url, headers, fallback) {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 1800);
+  try {
+    const r = await fetch(url, { method: "HEAD", headers, credentials: "include", redirect: "follow", cache: "no-store", signal: ctl.signal });
+    if (r.ok) {
+      const cd = nameFromDisposition(r.headers.get("content-disposition"));
+      if (cd) return cd;
+      let u = r.url || url;
+      try { u = decodeURIComponent(new URL(u).pathname); } catch {}
+      const fromFinal = baseName(u);
+      if (fromFinal) return fromFinal;
+    }
+  } catch { /* HEAD 不被支持就用浏览器最初给的名称 */ }
+  finally { clearTimeout(timer); }
+  return fallback;
+}
+
 async function onCreated(item) {
   // 自己回退触发的浏览器下载不再截；其他扩展的下载也不抢
   if (item.byExtensionId || bypassUrls.has(item.url)) return;
   let target = item.finalUrl || item.url || "";
   if (!/^https?:\/\//i.test(target)) return;      // blob:/data: 等仍由浏览器自己下
-  if (!(await serverReady())) return;            // 后台没开就不影响浏览器正常下载
+  // 不等健康检查、不等响应头：onCreated 第一件事立刻取消并抹掉 Edge 原生下载项，
+  // 否则原生下载气泡会挂着显示几百毫秒（之前的 8×100ms 等待是元凶）。
   let current = item;
-  // onCreated 那一刻文件名多半还是 URL 的最后一段；先暂停几百毫秒，等响应头把
-  // Content-Disposition 的真文件名带回来再取消，不能让所有下载都叫 file.bin。
-  try {
-    await chrome.downloads.pause(item.id);
-    const initial = baseName(item.filename);
-    for (let i = 0; i < 8; i++) {
-      await new Promise(r => setTimeout(r, 100));
-      const got = await chrome.downloads.search({ id: item.id });
-      if (got && got[0]) {
-        current = got[0];
-        if (baseName(current.filename) !== initial || current.state !== "in_progress") break;
-      }
-    }
-    if (current.state === "complete") return;      // 太快已经下完：这本就是浏览器自己的，不必重下
-  } catch { /* 暂停/查询失败就按当前信息接管 */ }
-  target = current.finalUrl || current.url || target;
-  const filename = baseName(current.filename);
-  item = current;
   let canceled = false;
   try {
     await chrome.downloads.cancel(item.id);
     canceled = true;
-    await chrome.downloads.erase({ id: item.id }).catch(() => {});
-  } catch {
-    canceled = false;
-  }
+  } catch { canceled = false; }
   if (!canceled) return;
+  try { const got = await chrome.downloads.search({ id: item.id }); if (got && got[0]) current = got[0]; } catch {}
+  await chrome.downloads.erase({ id: item.id }).catch(() => {});
+  target = current.finalUrl || current.url || target;
+  let filename = baseName(current.filename);
+  // 后台没开：把原生下载还给浏览器；应急回退本来就应该出现浏览器下载项。
+  if (!(await serverReady())) {
+    bypassUrls.add(item.url);
+    await fallbackDownload(target, filename);
+    setTimeout(() => bypassUrls.delete(item.url), 5000);
+    return;
+  }
   const headers = { "User-Agent": navigator.userAgent, "Accept-Language": navigator.language || "zh-CN" };
   const cookie = await cookieHeaderFor(target, item.url);
   if (cookie) headers.Cookie = cookie;
   if (item.referrer) headers.Referer = item.referrer;
+  filename = await probeDownloadName(target, headers, filename);
+  item = current;
   try {
     await createTask({ url: target, filename: filename || undefined, headers });
     await updateBadge();

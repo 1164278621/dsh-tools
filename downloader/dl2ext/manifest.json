@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "dl2 下载助手",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "description": "把 Edge / Chrome 的默认下载交给 dl2，在工具栏看进度和嗅探视频。",
   "permissions": ["downloads", "cookies", "contextMenus", "alarms", "storage", "webRequest", "notifications"],
   "host_permissions": ["http://127.0.0.1/*", "<all_urls>"],
