@@ -32,6 +32,10 @@ DEFAULT_PORT = 8765
 DEFAULT_DIR = r"F:\下载" if os.path.isdir(r"F:\下载") else str(Path.home() / "Downloads")
 MAX_PARALLEL = 2
 FAILED_TTL = 10 * 60  # 失败/取消的任务留 10 分钟可重试，过期自动清掉
+# CLI 入队时能透传给 dl2 引擎的参数；头信息走 headers 字段，不写进任务账本
+FILE_ENGINE_ARGS = frozenset({"conns", "seg", "stall", "retries", "read", "sha256",
+                              "cleanup-days", "no-resume", "no-checksum", "direct", "mirror", "source"})
+VIDEO_ENGINE_ARGS = frozenset({"fmt", "audio", "playlist"})
 
 sys.path.insert(0, str(HERE))
 for _lib in (HERE / "pylibs2", HERE / "pylibs"):
@@ -85,6 +89,22 @@ def _valid_headers(raw):
             raise ValueError("请求头非法")
         if v:
             out[k] = v
+    return out
+
+
+def _valid_engine_args(raw, allowed):
+    if raw is None:
+        return []
+    if not isinstance(raw, list) or not all(isinstance(x, str) for x in raw):
+        raise ValueError("engine_args 要是字符串列表")
+    out = []
+    for token in raw:
+        if not token.startswith("--") or len(token) <= 2 or any(c in token for c in "\r\n\x00"):
+            raise ValueError("engine_args 参数非法")
+        key = token[2:].split("=", 1)[0].lower()
+        if key not in allowed:
+            raise ValueError(f"队列不支持参数 --{key}")
+        out.append(token)
     return out
 
 
@@ -247,6 +267,8 @@ class Manager:
             kind = "file"
             name = dl2.safe_name(str(payload.get("filename") or dl2.guess_name(url)))
         headers = _valid_headers(payload.get("headers"))
+        engine_args = _valid_engine_args(payload.get("engine_args"),
+                                         VIDEO_ENGINE_ARGS if kind == "video" else FILE_ENGINE_ARGS)
         tid = secrets.token_hex(5)
         with self.wake:
             for existing in self.tasks.values():
@@ -260,7 +282,7 @@ class Manager:
                     "dest": dest, "state": "queued", "created": time.time(), "started": 0,
                     "ended": 0, "total": 0, "done": 0, "speed": 0, "conns": 0,
                     "conns_total": 0, "sources": [], "ranges": [], "done_ranges": [], "exit_code": None, "error": "",
-                    "header_file": ""}
+                    "header_file": "", "engine_args": engine_args}
             if headers:
                 hdir = RUNTIME / "headers"
                 hdir.mkdir(parents=True, exist_ok=True)
@@ -437,8 +459,14 @@ class Manager:
             cmd = [sys.executable, "-u", str(HERE / "dl2.py"), t["url"], t["dir"], "--video",
                    f"--video-stage={video_stage}", f"--result-file={result_path}"]
         else:
-            cmd = [sys.executable, "-u", str(HERE / "dl2.py"), t["url"], t["dir"], t["name"],
-                   "--conns=8", "--no-checksum"]
+            cmd = [sys.executable, "-u", str(HERE / "dl2.py"), t["url"], t["dir"], t["name"]]
+        extra = list(t.get("engine_args") or [])
+        cmd += extra
+        if not is_video:
+            if not any(x == "--conns" or x.startswith("--conns=") for x in extra):
+                cmd.append("--conns=8")
+            if "--no-checksum" not in extra:
+                cmd.append("--no-checksum")
         if t.get("header_file"):
             cmd.append("--headers-file=" + t["header_file"])
         proc = None

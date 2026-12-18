@@ -10,6 +10,7 @@
 - **视频嗅探（v1.1.0）**：`webRequest` 被动观察当前标签页，收 HLS `.m3u8`、DASH `.mpd`、常见视频后缀及 `application/vnd.apple.mpegurl` / `application/dash+xml` / `video/*` 响应（排除 `.ts/.m4s` 分片、错误响应、HTML/JSON），每页最多 20 条，换页清空，session 存储。空闲时工具栏角标变紫显示候选数，弹窗顶部“视频嗅探”列表点「交给 dl2」就会带页面 Referer 和 Cookie 发给 `POST /api/video`。下载用 `dl2.py --video`（yt-dlp+ffmpeg：拉 m3u8/mpd/直链并合并），任务在同一个队列/托盘/弹窗中可暂停、继续、取消、重试；`--video-stage` 保存每任务分片以支持重试续传，`--result-file` 回传产出文件，`--add-header` 传浏览器请求头，进度 template 让任务显示速度/总量。DRM/专有加密流、MSE blob、站点签名接口不保证。
 - `dl2setup.py`：生成随机 token、`dl2ext/config.js` 和图标；`--startup` 在当前用户的 Startup 文件夹建立指向 `pythonw dl2d.py` 的快捷方式。
 - `dl2.py` 新增 `--header="Name: value"`（可重复）和 `--headers-file=<json>`，随探测/分段/单连接/盲下请求发送；`Accept-Encoding` 强制 identity。浏览器任务由 `dl2d` 写临时头文件，完成后删掉。
+- `dl2send.py` / `dl2.cmd`：命令行默认入口改为 POST `/api/download`（或 `/api/video`）交给 `dl2d` 队列，终端跟着打印进度并等完成；右下角托盘/面板可见且可暂停、继续、取消。透传常用连接/校验/镜像/请求头/视频参数，请求头仍走临时文件。助手没运行、只读 `--probe/--list/--help` 或未适配的选项会明确提示并直连引擎兜底；直接运行 `dl2.py` 是引擎内部入口，不进队列。
 
 ## 安装
 
@@ -30,6 +31,7 @@ pythonw downloader\dl2d.py
 - 视频嗅探端到端（隔离无头 Edge 159）：本地页请求 `/hls/index.m3u8` 和 `/sample.mp4` → 工具栏标题“发现 2 个视频” → 弹窗两行候选 → 点「交给 dl2」→ 独立视频任务完成，ffprobe h264+aac；实测直链 MP4 也能下，`--add-header` 的 Cookie/Referer 确认到 HLS 清单与分片；暂停/取消视频会连同 yt-dlp 子进程一起停并清掉未完成分片。脚本 `下载器\脚本\test_video_sniff.mjs` / `test_video_auth.py`（本地 fixture 由 test harness 起静态 HTTP 服务）。
 - 真实 Edge 解压缩扩展：点击需要浏览器 Cookie 的下载链接（服务端对缺 Cookie 返回 403），扩展接管后由 dl2 下完，2 MB 文件 SHA256 与服务端一致；服务端看到 Cookie 和 Referer；工具栏按钮已固定，显示空闲状态。
 - 托盘左键回调（与 Shell_NotifyIcon 的 WM_LBUTTONUP 同路径）弹出浮窗；下载开始时不会自动弹；右下角任务栏截图可见蓝底白箭头图标。
+- 队列入口回归 `下载器\脚本\test_dl2_queue_cli.py`：命令行 argv → `dl2d` running → 托盘快照 → SHA256 + Cookie 校验 → done；实测队列里暂停到 `paused` 后继续，从断点下载到 100% 同一内容（重复文件状态 `duplicate`），客户端退出码 0。
 
 ## 边界
 

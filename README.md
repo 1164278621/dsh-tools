@@ -7,7 +7,7 @@
 
 | 目录 | 工具 | 说明 |
 |---|---|---|
-| `downloader/` | `dl2.py` | 多连接分段下载：断点续传、多源、自动找 SHA256、GitHub/HF 镜像、`--header/--headers-file` 带 Cookie。需要 Python 3.9+ |
+| `downloader/` | `dl2.py` / `dl2send.py` / `dl2.cmd` | 多连接分段下载：断点续传、多源、自动找 SHA256、GitHub/HF 镜像、`--header/--headers-file` 带 Cookie。`dl2send.py`/`dl2.cmd` 是命令行首选入口，交给 `dl2d` 队列并显示在托盘；`dl2.py` 是直接跑引擎。需要 Python 3.9+ |
 |  | `dl2gui.py` / `dl2web.py` | 下载监控（tkinter 桌面窗 / 本地网页，`--port 8777`） |
 |  | `dl2q.py` | 批量队列：清单一行一个任务，并发 + 重试 |
 |  | `dl2d.py` / `dl2tray.py` | 后台助手：本地队列/API、系统托盘图标、右下角进度面板、暂停/继续/取消/重试、队列持久化与重启续传、开机启动；需要 `pystray` + `Pillow`（仅 Windows 托盘需要） |
@@ -37,8 +37,8 @@
 ## 快速例子
 
 ```bat
-python downloader\dl2.py https://example.com/a.zip D:\Downloads --conns=8
-python downloader\dl2.py https://example.com/b.zip --sha256=<hash>
+python downloader\dl2send.py https://example.com/a.zip D:\Downloads --conns=8
+python downloader\dl2send.py https://example.com/b.zip --sha256=<hash>
 python downloader\dl2q.py list.txt --parallel=2
 python lint\md_lint.py doc.md --profile tts
 powershell -ExecutionPolicy Bypass -File lint\script_health.ps1

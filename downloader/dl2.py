@@ -3,8 +3,8 @@
 r"""dl2.py -- 多连接分段高速下载器（IDM 思路，纯 Python，只用标准库）。
 
 用法：
-  tools\dl2.cmd <url> [输出目录] [文件名]
-  python dl2.py <url> [--conns=8] [--seg=2] [--stall=20] [--retries=3] [--sha256=...]
+  tools\dl2.cmd <url> [输出目录] [文件名]   ← 默认进 dl2d 队列，右下角托盘可见
+  python dl2.py <url> [--conns=8] [--seg=2] [--stall=20] [--retries=3] [--sha256=...]   ← 直接跑引擎，不进队列
   [--header="Cookie: ..." --headers-file=path]   浏览器接管时由 dl2d 传登录态
 
 和 dl.py 的区别（dl.py 单连接，一条 TCP 吃到底）：
