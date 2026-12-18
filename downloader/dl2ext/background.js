@@ -39,8 +39,17 @@ async function updateBadge() {
       await chrome.action.setBadgeText({ text: String(Math.round(s.overall.pct || 0)) });
       await chrome.action.setTitle({ title: `dl2 · ${s.active} 个下载 · ${s.overall.pct || 0}% · ${s.total_speed || 0} MB/s` });
     } else if (s.queued > 0) {
+      await chrome.action.setBadgeBackgroundColor({ color: "#0067c0" });
       await chrome.action.setBadgeText({ text: "…" });
       await chrome.action.setTitle({ title: `dl2 · ${s.queued} 个排队` });
+    } else if ((s.paused || 0) > 0) {
+      await chrome.action.setBadgeBackgroundColor({ color: "#b26a00" });
+      await chrome.action.setBadgeText({ text: "Ⅱ" });
+      await chrome.action.setTitle({ title: `dl2 · ${s.paused} 个任务已暂停` });
+    } else if ((s.failed || 0) > 0) {
+      await chrome.action.setBadgeBackgroundColor({ color: "#c42b1c" });
+      await chrome.action.setBadgeText({ text: "!" });
+      await chrome.action.setTitle({ title: `dl2 · ${s.failed} 个任务失败` });
     } else {
       await chrome.action.setBadgeText({ text: "" });
       await chrome.action.setTitle({ title: "dl2 下载 · 空闲" });

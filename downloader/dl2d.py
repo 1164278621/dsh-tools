@@ -85,9 +85,10 @@ def _valid_headers(raw):
 
 
 class Manager:
-    def __init__(self, port=8765, max_parallel=MAX_PARALLEL):
+    def __init__(self, port=8765, max_parallel=MAX_PARALLEL, state_path=None, auto_start=True):
         self.port = port
         self.max_parallel = max_parallel
+        self.state_path = Path(state_path) if state_path else None
         self.lock = threading.RLock()
         self.wake = threading.Condition(self.lock)
         self.tasks = {}
@@ -97,7 +98,78 @@ class Manager:
         self.exit_event = threading.Event()
         self.show_requested = False
         self.last_browser_ping = 0.0
-        threading.Thread(target=self._scheduler, daemon=True).start()
+        self._scheduler_thread = None
+        if self.state_path:
+            self._load()
+        if auto_start:
+            self.start()
+
+    def start(self):
+        if self._scheduler_thread is not None and self._scheduler_thread.is_alive():
+            return
+        self._scheduler_thread = threading.Thread(target=self._scheduler, daemon=True)
+        self._scheduler_thread.start()
+
+    def _load(self):
+        try:
+            raw = json.loads(self.state_path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return
+        except Exception as e:
+            log(f"读取任务队列失败，忽略旧队列：{type(e).__name__}: {e}")
+            return
+        for t in raw if isinstance(raw, list) else []:
+            if not isinstance(t, dict) or not t.get("id") or not t.get("dest"):
+                continue
+            t.pop("pid", None)
+            t.pop("_pause_requested", None)
+            t.pop("_cancel_requested", None)
+            if t.get("state") == "running":
+                t["state"] = "queued"   # 上次助手崩溃/关机时丢下的进程：自动重新排队续传
+                t.update({"speed": 0, "exit_code": None, "error": ""})
+            if t.get("state") == "queued":
+                self.queue.append(t["id"])
+            if t.get("header_file") and not os.path.isfile(t["header_file"]):
+                t["header_file"] = ""
+            self.tasks[t["id"]] = t
+            self.order.append(t["id"])
+        if self.order:
+            log(f"恢复队列 {len(self.order)} 条（待续 {len(self.queue)} 条）")
+
+    def _save_locked(self):
+        if not self.state_path:
+            return
+        try:
+            self.state_path.parent.mkdir(parents=True, exist_ok=True)
+            rows = []
+            for tid in self.order[-60:]:
+                t = self.tasks[tid]
+                rows.append({k: v for k, v in t.items() if not k.startswith("_") and k != "pid"})
+            tmp = str(self.state_path) + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(rows, f, ensure_ascii=False)
+            os.replace(tmp, self.state_path)
+        except OSError as e:
+            log(f"保存任务队列失败：{type(e).__name__}: {e}")
+
+    @staticmethod
+    def _cleanup_files(t):
+        for p in (t["dest"], t["dest"] + ".part", t["dest"] + ".part.dl2state",
+                  t["dest"] + ".dl2state"):
+            try:
+                os.remove(p)
+            except OSError:
+                pass
+
+    @staticmethod
+    def _drop_header(t):
+        hp = t.get("header_file")
+        if hp:
+            try:
+                os.remove(hp)
+            except OSError:
+                pass
+        t["header_file"] = ""
 
     def add(self, payload):
         url = str(payload.get("url") or "").strip()
@@ -111,7 +183,7 @@ class Manager:
         tid = secrets.token_hex(5)
         with self.wake:
             reserved = {os.path.normcase(t["dest"]) for t in self.tasks.values()
-                        if t["state"] in ("queued", "running")}
+                        if t["state"] in ("queued", "running", "paused")}
             dest = unique_path(folder, name, reserved)
             task = {"id": tid, "url": url, "name": os.path.basename(dest), "dir": folder,
                     "dest": dest, "state": "queued", "created": time.time(), "started": 0,
@@ -127,6 +199,7 @@ class Manager:
             self.tasks[tid] = task
             self.order.append(tid)
             self.queue.append(tid)
+            self._save_locked()
             self.wake.notify()
         log(f"排队 {tid} {task['name']} <- {url[:160]}")
         return self.public(task)
@@ -147,11 +220,14 @@ class Manager:
             items = [self.public(self.tasks[tid]) for tid in self.order]
         active = [x for x in items if x["state"] == "running"]
         waiting = [x for x in items if x["state"] == "queued"]
+        paused = [x for x in items if x["state"] == "paused"]
+        failed = [x for x in items if x["state"] == "failed"]
         done = sum(int(x["done"] or 0) for x in active)
         total = sum(int(x["total"] or 0) for x in active)
         return {"ok": True, "service": "dl2d", "pid": os.getpid(), "port": self.port,
                 "now": time.time(), "items": items[-60:], "active": len(active),
-                "queued": len(waiting), "total_speed": round(sum(x["speed"] or 0 for x in active), 2),
+                "queued": len(waiting), "paused": len(paused), "failed": len(failed),
+                "total_speed": round(sum(x["speed"] or 0 for x in active), 2),
                 "browser_connected": time.time() - self.last_browser_ping < 90,
                 "overall": {"done": done, "total": total,
                             "pct": round(done / total * 100.0, 1) if total else 0.0}}
@@ -167,6 +243,69 @@ class Manager:
         with self.wake:
             self.wake.notify_all()
         return True
+
+    def action(self, tid, action):
+        with self.lock:
+            t = self.tasks.get(tid)
+            if t is None:
+                raise KeyError("任务不存在")
+            state = t["state"]
+            if action == "pause":
+                if state == "queued":
+                    try:
+                        self.queue.remove(tid)
+                    except ValueError:
+                        pass
+                    t.update({"state": "paused", "speed": 0})
+                elif state == "running":
+                    if not t.get("_pause_requested") and not t.get("_cancel_requested"):
+                        t["_pause_requested"] = True
+                        proc = self.procs.get(tid)
+                        if proc is not None:
+                            try:
+                                proc.terminate()
+                            except OSError:
+                                pass
+                elif state != "paused":
+                    raise ValueError("当前状态不能暂停")
+            elif action == "resume":
+                if state not in ("paused", "failed"):
+                    raise ValueError("只有已暂停或失败的任务能继续")
+                t.pop("_pause_requested", None)
+                t.pop("_cancel_requested", None)
+                t.update({"state": "queued", "error": "", "exit_code": None,
+                          "ended": 0, "speed": 0, "started": 0})
+                self.queue.append(tid)
+                log(f"继续 {tid} {t['name']}")
+                self.wake.notify_all()
+            elif action == "cancel":
+                if state == "queued":
+                    try:
+                        self.queue.remove(tid)
+                    except ValueError:
+                        pass
+                    t.update({"state": "canceled", "ended": time.time(), "speed": 0})
+                    self._cleanup_files(t)
+                    self._drop_header(t)
+                elif state == "running":
+                    if not t.get("_cancel_requested"):
+                        t["_cancel_requested"] = True
+                        proc = self.procs.get(tid)
+                        if proc is not None:
+                            try:
+                                proc.terminate()
+                            except OSError:
+                                pass
+                elif state in ("paused", "failed"):
+                    t.update({"state": "canceled", "ended": time.time(), "speed": 0})
+                    self._cleanup_files(t)
+                    self._drop_header(t)
+                elif state != "canceled":
+                    raise ValueError("当前状态不能取消")
+            else:
+                raise ValueError("未知操作")
+            self._save_locked()
+            return self.public(t)
 
     def _scheduler(self):
         while not self.exit_event.is_set():
@@ -184,6 +323,7 @@ class Manager:
                 if not starts:
                     self.wake.wait(1.0)
                     continue
+                self._save_locked()
             for t in starts:
                 threading.Thread(target=self._run, args=(t,), daemon=True).start()
 
@@ -202,6 +342,20 @@ class Manager:
             cmd.append("--headers-file=" + t["header_file"])
         proc = None
         try:
+            with self.lock:
+                if t.get("_pause_requested") or t.get("_cancel_requested"):
+                    t["speed"] = 0
+                    t["ended"] = time.time()
+                    if t.get("_cancel_requested"):
+                        t["state"] = "canceled"
+                        self._cleanup_files(t)
+                        self._drop_header(t)
+                    else:
+                        t["state"] = "paused"
+                    self.procs.pop(tid, None)
+                    self.wake.notify_all()
+                    self._save_locked()
+                    return
             with open(log_path, "wb") as lf:
                 proc = subprocess.Popen(cmd, stdout=lf, stderr=subprocess.STDOUT,
                                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -225,36 +379,52 @@ class Manager:
                                 t[k] = st[k]
                 rc = proc.returncode
                 ok = rc == 0 and os.path.isfile(t["dest"])
+                error = ""
                 if not ok:
                     try:
                         tail = log_path.read_text(encoding="utf-8", errors="replace").strip().splitlines()
-                        t["error"] = (tail[-1] if tail else f"dl2 退出码 {rc}")[:300]
+                        error = (tail[-1] if tail else f"dl2 退出码 {rc}")[:300]
                     except OSError:
-                        t["error"] = f"dl2 退出码 {rc}"
+                        error = f"dl2 退出码 {rc}"
                 with self.lock:
                     t["exit_code"] = rc
-                    t["state"] = "done" if ok else "failed"
                     t["ended"] = time.time()
                     t["speed"] = 0
                     if ok:
+                        t["state"] = "done"
                         t["done"] = t["total"] = os.path.getsize(t["dest"])
+                    elif t.get("_cancel_requested"):
+                        t["state"] = "canceled"
+                        self._cleanup_files(t)
+                        self._drop_header(t)
+                    elif t.get("_pause_requested"):
+                        t["state"] = "paused"
+                        t["exit_code"] = None
+                        t["error"] = ""
+                    else:
+                        t["state"] = "failed"
+                        t["error"] = error
+                    if t["state"] != "running":
+                        self.procs.pop(tid, None)
+                        self.wake.notify_all()
+                    self._save_locked()
                 log(f"结束 {tid} rc={rc} state={t['state']} {t['name']}")
         except Exception as e:
             with self.lock:
                 t["state"] = "failed"
                 t["ended"] = time.time()
+                t["speed"] = 0
                 t["error"] = f"{type(e).__name__}: {e}"[:300]
+                self._save_locked()
             log(f"异常 {tid}: {type(e).__name__}: {e}")
         finally:
             with self.wake:
                 self.procs.pop(tid, None)
                 self.wake.notify_all()
-            hp = t.get("header_file")
-            if hp:
-                try:
-                    os.remove(hp)
-                except OSError:
-                    pass
+            with self.lock:
+                if t.get("state") in ("done", "canceled"):
+                    self._drop_header(t)
+                    self._save_locked()
 
 
 def make_handler(manager, token):
@@ -323,6 +493,17 @@ def make_handler(manager, token):
                 except (ValueError, OSError) as e:
                     self._send(400, {"ok": False, "error": str(e)})
                 return
+            if path == "/api/action":
+                try:
+                    if not isinstance(body, dict):
+                        raise ValueError("body 要是 JSON 对象")
+                    task = manager.action(str(body.get("id") or ""), str(body.get("action") or ""))
+                    self._send(200, {"ok": True, "task": task})
+                except KeyError as e:
+                    self._send(404, {"ok": False, "error": str(e)})
+                except ValueError as e:
+                    self._send(409, {"ok": False, "error": str(e)})
+                return
             if path == "/api/show":
                 manager.show_requested = True
                 self._send(200, {"ok": True})
@@ -378,7 +559,8 @@ def main(argv=None):
             print(f"dl2 助手未运行：{type(e).__name__}: {e}")
             return 1
 
-    manager = Manager(port=a.port, max_parallel=a.max_parallel)
+    manager = Manager(port=a.port, max_parallel=a.max_parallel,
+                      state_path=RUNTIME / "tasks.json", auto_start=False)
     try:
         server = ThreadingHTTPServer(("127.0.0.1", a.port), make_handler(manager, token))
         server.daemon_threads = True
@@ -386,6 +568,7 @@ def main(argv=None):
         print(f"端口 {a.port} 已被占用：{e}")
         return 0
     threading.Thread(target=server.serve_forever, daemon=True).start()
+    manager.start()
     log(f"启动 pid={os.getpid()} port={a.port}")
     try:
         if a.no_tray:

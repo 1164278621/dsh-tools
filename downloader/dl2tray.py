@@ -99,12 +99,17 @@ def _task_icon(active, pct, state):
         color = "#0f9d58"
     elif state == "failed":
         color = "#c42b1c"
+    elif state == "paused":
+        color = "#b26a00"
     elif active:
         color = "#0067c0"
     else:
         color = "#526b83"
     d.ellipse((5, 5, 59, 59), fill=color)
-    if state in ("done", "failed"):
+    if state == "paused":
+        d.rounded_rectangle((20, 17, 28, 47), radius=3, fill="white")
+        d.rounded_rectangle((36, 17, 44, 47), radius=3, fill="white")
+    elif state in ("done", "failed"):
         if state == "done":
             d.line([(17, 33), (28, 43), (47, 22)], fill="white", width=7, joint="curve")
         else:
@@ -190,7 +195,20 @@ class TrayUI:
                     _open_details()
                 elif name == "close":
                     self.hide()
+                elif isinstance(name, tuple):
+                    self._task_action(name[1], name[0])
                 break
+
+    def _task_action(self, tid, action):
+        try:
+            self.manager.action(tid, action)
+        except Exception as e:
+            try:
+                from dl2d import log
+                log(f"tray action {action} {tid}: {type(e).__name__}: {e}")
+            except Exception:
+                pass
+        self._render(self.manager.snapshot())
 
     def show(self):
         self._ensure_window()
@@ -223,16 +241,30 @@ class TrayUI:
 
     def _items_to_show(self, snap, max_cards=3):
         items = snap.get("items", [])
-        active = [x for x in items if x["state"] in ("running", "queued")]
+        order = {"running": 0, "queued": 1, "paused": 2, "failed": 3}
+        active = [x for x in items if x["state"] in order]
         if active:
-            active.sort(key=lambda x: (x["state"] != "running", x.get("created", 0)))
+            active.sort(key=lambda x: (order[x["state"]], x.get("created", 0)))
             more = max(0, len(active) - max_cards)
             return active[:max_cards], more, "active"
         now = snap.get("now", time.time())
-        recent = [x for x in items if x["state"] in ("done", "failed")
-                  and now - (x.get("ended") or 0) < 20]
+        recent = [x for x in items if x["state"] == "done" and now - (x.get("ended") or 0) < 20]
         recent.sort(key=lambda x: x.get("ended", 0))
         return recent[-2:], 0, "recent" if recent else "empty"
+
+    def _draw_button(self, draw, text, right, y, pal, action, tid, danger=False):
+        f = _font("msyh", 9.2)
+        tw = draw.textlength(text, font=f)
+        bw, bh = int(tw + _s(14)), _s(20)
+        x0 = int(right - bw)
+        fill = pal["accent_soft"]
+        fg = pal["accent"]
+        if danger:
+            fill, fg = pal["track"], pal["dim"]
+        draw.rounded_rectangle((x0, y, x0 + bw, y + bh), radius=_s(7), fill=fill)
+        draw.text((x0 + bw / 2, y + _s(2)), text, font=f, fill=fg, anchor="ma")
+        self.hit[(action, tid)] = (x0, y, x0 + bw, y + bh)
+        return x0
 
     def _draw_task(self, draw, x, y, w, task, pal, is_last=False):
         h = _s(78)
@@ -246,12 +278,31 @@ class TrayUI:
         pct = float(task.get("pct") or 0)
         is_done = state == "done"
         is_fail = state == "failed"
-        accent = pal["ok"] if is_done else pal["bad"] if is_fail else pal["accent"]
+        is_paused = state == "paused"
+        accent = pal["ok"] if is_done else pal["bad"] if is_fail else pal["dim"] if is_paused else pal["accent"]
+        # 右上角：百分比/状态 + 小按钮（继续、暂停、重试、取消）
+        right_edge = x + w - pad
+        pct_txt = "失败" if is_fail else ("排队" if state == "queued" else f"{pct:.0f}%")
+        draw.text((right_edge, y + _s(11)), pct_txt, font=fnum, fill=accent, anchor="ra")
+        controls_left = right_edge - int(draw.textlength(pct_txt, font=fnum)) - _s(7)
+        if state == "running":
+            for text, act, danger in (("暂停", "pause", False), ("取消", "cancel", True)):
+                controls_left = self._draw_button(draw, text, controls_left, y + _s(7), pal, act,
+                                                 task["id"], danger) - _s(5)
+        elif state == "queued":
+            controls_left = self._draw_button(draw, "取消", controls_left, y + _s(7), pal,
+                                              "cancel", task["id"], True) - _s(5)
+        elif is_paused:
+            for text, act, danger in (("继续", "resume", False), ("取消", "cancel", True)):
+                controls_left = self._draw_button(draw, text, controls_left, y + _s(7), pal, act,
+                                                 task["id"], danger) - _s(5)
+        elif is_fail:
+            for text, act, danger in (("重试", "resume", False), ("取消", "cancel", True)):
+                controls_left = self._draw_button(draw, text, controls_left, y + _s(7), pal, act,
+                                                 task["id"], danger) - _s(5)
         title = task.get("name") or "download"
-        title = _fit(title, fname, w - 2 * pad - _s(58))
+        title = _fit(title, fname, max(_s(40), controls_left - x - pad - _s(5)))
         draw.text((x + pad, y + _s(10)), title, font=fname, fill=pal["fg"])
-        right = f"{pct:.0f}%" if not is_fail else "失败"
-        draw.text((x + w - pad, y + _s(11)), right, font=fnum, fill=accent, anchor="ra")
 
         # 进度轨道
         bx, by, bw, bh = x + pad, y + _s(39), w - 2 * pad, _s(6)
@@ -281,6 +332,9 @@ class TrayUI:
                           fill=pal["dim"], anchor="ra")
         elif state == "queued":
             draw.text((bx, y + _s(53)), "排队中 · 马上交给下载引擎", font=fmeta, fill=pal["dim"])
+        elif is_paused:
+            txt = f"已暂停 · {human(task.get('done'))} / {human(task.get('total'))}"
+            draw.text((bx, y + _s(53)), txt, font=fmeta, fill=pal["dim"])
         elif is_done:
             secs = max(0.1, (task.get("ended") or 0) - (task.get("started") or 0))
             txt = f"已完成 · {human(task.get('total') or task.get('done'))} · {secs:.1f} 秒"
@@ -316,8 +370,15 @@ class TrayUI:
                    (cx - _s(2.6), cy - _s(1)), (cx - _s(7), cy - _s(1))], fill="white")
         d.text((ix + isz + _s(10), _s(15)), "dl2 下载", font=_font("msyh", 17, True), fill=pal["fg"])
         speed = float(snap.get("total_speed") or 0)
-        sub = "没有任务" if not snap.get("active") and not snap.get("queued") else (
-            f"共 {snap.get('active', 0) + snap.get('queued', 0)} 个任务 · 合计 {speed:.2f} MB/s")
+        n_active = snap.get("active", 0) + snap.get("queued", 0) + snap.get("paused", 0) + snap.get("failed", 0)
+        if not n_active:
+            sub = "没有任务"
+        elif speed > 0.005:
+            sub = f"共 {n_active} 个任务 · 合计 {speed:.2f} MB/s"
+        elif snap.get("paused", 0) and not snap.get("failed", 0):
+            sub = f"{snap.get('paused')} 个任务已暂停"
+        else:
+            sub = f"共 {n_active} 个任务 · 当前无下载"
         d.text((ix + isz + _s(11), _s(42)), sub, font=_font("msyh", 9.5), fill=pal["dim"])
         # 右上角 ×：鼠标点它隐藏
         xbox = _s(332)
@@ -375,8 +436,12 @@ class TrayUI:
                 title += f" · 排队 {queued}"
         elif queued:
             img, title = _task_icon(True, 0, "running"), f"dl2 · 排队 {queued}"
+        elif snap.get("paused", 0):
+            img, title = _task_icon(False, 0, "paused"), f"dl2 · 已暂停 {snap.get('paused')} 个任务"
+        elif snap.get("failed", 0):
+            img, title = _task_icon(False, 0, "failed"), f"dl2 · {snap.get('failed')} 个任务失败"
         else:
-            recent = [x for x in items if x["state"] in ("done", "failed") and time.time() - (x.get("ended") or 0) < 10]
+            recent = [x for x in items if x["state"] == "done" and time.time() - (x.get("ended") or 0) < 10]
             last = recent[-1] if recent else None
             if last and last["state"] == "done":
                 img = _task_icon(False, 100, "done")
