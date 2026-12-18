@@ -728,6 +728,23 @@ def make_handler(manager, token):
                 except OSError as e:
                     self._send(500, {"ok": False, "error": str(e)})
                 return
+            if path == "/api/open-file":
+                tid = str((body or {}).get("id") or "") if isinstance(body, dict) else ""
+                with manager.lock:
+                    t = manager.tasks.get(tid)
+                if t is None:
+                    self._send(404, {"ok": False, "error": "任务不存在"})
+                    return
+                target = t.get("dest") or next(((f.get("path") or "") for f in (t.get("files") or []) if isinstance(f, dict)), "")
+                if not target or not os.path.isfile(target):
+                    self._send(404, {"ok": False, "error": "文件不存在或已被删除"})
+                    return
+                try:
+                    os.startfile(target)
+                    self._send(200, {"ok": True})
+                except OSError as e:
+                    self._send(500, {"ok": False, "error": str(e)})
+                return
             if path == "/api/shutdown":
                 if manager.request_exit():
                     self._send(200, {"ok": True})
@@ -789,6 +806,11 @@ def main(argv=None):
         return 0
     threading.Thread(target=server.serve_forever, daemon=True).start()
     manager.start()
+    try:
+        from dl2round import start_popup_rounder
+        start_popup_rounder()
+    except Exception:
+        pass
     log(f"启动 pid={os.getpid()} port={a.port}")
     try:
         if a.no_tray:

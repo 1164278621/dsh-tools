@@ -3,6 +3,7 @@ const TOKEN = (self.DL2_CONFIG && self.DL2_CONFIG.token) || "";
 const $ = id => document.getElementById(id);
 const FILE_ICON = '<svg viewBox="0 0 32 32" aria-hidden="true"><path fill="currentColor" d="M7 3.5h11.5L25 10v17a1.5 1.5 0 0 1-1.5 1.5h-16A1.5 1.5 0 0 1 6 27V5a1.5 1.5 0 0 1 1-1.5Z"/><path fill="#fff" fill-opacity=".72" d="M18.5 4.5v5a1.5 1.5 0 0 0 1.5 1.5h5Z"/></svg>';
 const FOLDER_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 6.5a2 2 0 0 1 2-2h4.6l2 2.2h6.4a2 2 0 0 1 2 2v8.8a2 2 0 0 1-2 2h-15a2 2 0 0 1-2-2V6.5Z"/></svg>';
+const OPEN_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 4h7v7M20 4l-9 9M10 4H5v15h15v-5"/></svg>';
 const TRASH_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 7h14M9 7V4.8h6V7m-8 0 .9 12.2h8.2L17 7M10 10.5v5M14 10.5v5"/></svg>';
 
 function human(n) {
@@ -57,12 +58,15 @@ function taskCard(t) {
     choices.append(keep, del); item.append(choices);
   } else if (t.state === "done") {
     const tools = document.createElement("div"); tools.className = "row-actions";
+    const open = document.createElement("button"); open.type = "button"; open.title = "打开文件"; open.setAttribute("aria-label", "打开文件"); open.innerHTML = OPEN_ICON;
+    open.disabled = t.exists === false;
+    open.addEventListener("click", async () => { try { await request("/api/open-file", { method: "POST", body: JSON.stringify({ id: t.id }) }); } catch (e) { $("err").textContent = e.message; } });
     const show = document.createElement("button"); show.type = "button"; show.title = "打开所在文件夹"; show.setAttribute("aria-label", "打开所在文件夹"); show.innerHTML = FOLDER_ICON;
     show.disabled = t.exists === false;
     show.addEventListener("click", async () => { try { await request("/api/reveal", { method: "POST", body: JSON.stringify({ id: t.id }) }); } catch (e) { $("err").textContent = e.message; } });
     const del = document.createElement("button"); del.type = "button"; del.title = "删除"; del.setAttribute("aria-label", "删除"); del.innerHTML = TRASH_ICON;
     del.addEventListener("click", () => doAction(t.id, "delete"));
-    tools.append(show, del); item.append(tools);
+    tools.append(open, show, del); item.append(tools);
   }
   return item;
 }
@@ -86,7 +90,8 @@ async function refresh() {
     document.body.classList.remove("offline");
     if (wasOffline) $("err").textContent = "";
     const list = $("tasks"); list.replaceChildren();
-    const show = s.items.slice().reverse().filter(t => t.state !== "canceled");
+    const rank = { running: 0, queued: 1, paused: 2, done: 3, duplicate: 4, failed: 5 };
+    const show = s.items.slice().reverse().filter(t => t.state !== "canceled").sort((a, b) => (rank[a.state] ?? 9) - (rank[b.state] ?? 9));
     if (!show.length) {
       const e = document.createElement("div"); e.className = "empty"; e.textContent = "没有下载任务"; list.append(e);
     } else {
@@ -138,6 +143,11 @@ async function refreshVideos() {
   }
 }
 $("folderBtn").addEventListener("click", async () => {
+  $("err").textContent = "";
+  try { await request("/api/open-folder", { method: "POST", body: "{}" }); }
+  catch (e) { $("err").textContent = "打不开本地文件夹：" + e.message; }
+});
+$("openDirBtn").addEventListener("click", async () => {
   $("err").textContent = "";
   try { await request("/api/open-folder", { method: "POST", body: "{}" }); }
   catch (e) { $("err").textContent = "打不开本地文件夹：" + e.message; }
