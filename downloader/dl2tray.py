@@ -159,6 +159,7 @@ class TrayUI:
         self._had_focus = False
         self._was_down = False
         self._seen_duplicate = set()
+        self.hovered_id = None
         self.commands = queue.Queue()
         self.prev_active = set()
         self.prev_done = set()
@@ -196,6 +197,8 @@ class TrayUI:
             pass
         self.canvas = tk.Canvas(self.win, bg=KEY, highlightthickness=0, bd=0)
         self.canvas.pack(fill="both", expand=True)
+        self.canvas.bind("<Motion>", self._on_motion)
+        self.canvas.bind("<Leave>", self._on_leave)
         self.win.bind("<Escape>", lambda e: self.hide())
         self.win.bind("<Button-1>", self._click)
         self.win.protocol("WM_DELETE_WINDOW", self.hide)
@@ -210,6 +213,22 @@ class TrayUI:
                 elif isinstance(name, tuple):
                     self._task_action(name[1], name[0])
                 break
+
+    def _on_motion(self, event):
+        tid = None
+        for x0, y0, x1, y1, task_id in self.last_regions:
+            if x0 <= event.x <= x1 and y0 <= event.y <= y1:
+                tid = task_id
+                break
+        if tid != self.hovered_id:
+            self.hovered_id = tid
+            if self.visible:
+                self._render(self.manager.snapshot())
+
+    def _on_leave(self, event):
+        if self.hovered_id is not None and self.visible:
+            self.hovered_id = None
+            self._render(self.manager.snapshot())
 
     def _task_action(self, tid, action):
         try:
@@ -240,6 +259,7 @@ class TrayUI:
         self._anim_until = self._shown_at + 0.38
         self._had_focus = False
         self._was_down = False
+        self.hovered_id = None
         self._animate_in(0)
 
     def _animate_in(self, step):
@@ -258,6 +278,7 @@ class TrayUI:
         if self.win is not None:
             self.win.withdraw()
         self.visible = False
+        self.hovered_id = None
 
     def _workarea(self):
         rect = wintypes.RECT()
@@ -284,41 +305,42 @@ class TrayUI:
         return recent[-2:], 0, "recent" if recent else "empty"
 
     def _draw_button(self, draw, text, right, y, pal, action, tid, danger=False):
-        f = _font("msyh", 8.5)
+        f = _font("msyh", 10)
         tw = draw.textlength(text, font=f)
-        bw, bh = int(tw + _s(11)), _s(18)
+        bw, bh = int(tw + _s(18)), _s(22)
         x0 = int(right - bw)
         fill, fg = (pal["track"], pal["dim"]) if danger else (pal["accent_soft"], pal["accent"])
-        draw.rounded_rectangle((x0, y, x0 + bw, y + bh), radius=_s(6), fill=fill)
-        draw.text((x0 + bw / 2, y + _s(2)), text, font=f, fill=fg, anchor="ma")
+        draw.rounded_rectangle((x0, y, x0 + bw, y + bh), radius=_s(8), fill=fill)
+        draw.text((x0 + bw / 2, y + bh / 2 - _s(1)), text, font=f, fill=fg, anchor="mm")
         self.hit[(action, tid)] = (x0, y, x0 + bw, y + bh)
         return x0
 
     def _draw_task(self, draw, x, y, w, task, pal):
-        h = _s(88)
-        draw.rounded_rectangle((x, y, x + w, y + h), radius=_s(12), fill=pal["card"],
-                               outline=pal["border"], width=max(1, _s(1)))
-        pad = _s(11)
-        fname = _font("msyh", 11.2, True)
-        fnum = _font("msyh", 10.5, True)
-        fmeta = _font("msyh", 8.6)
+        h = _s(98)
+        hovered = task.get("id") == getattr(self, "hovered_id", None)
+        draw.rounded_rectangle((x, y, x + w, y + h), radius=_s(12), fill="#f1f8ff" if hovered else pal["card"],
+                               outline="#a9cdf3" if hovered else pal["border"], width=max(1, _s(1)))
+        pad = _s(12)
+        fname = _font("msyh", 13, True)
+        fnum = _font("msyh", 12.5, True)
+        fmeta = _font("msyh", 10)
         state = task["state"]
         pct = float(task.get("pct") or 0)
         is_done, is_fail, is_paused = state == "done", state in ("failed", "duplicate"), state == "paused"
         accent = pal["ok"] if is_done else pal["bad"] if is_fail else pal["dim"] if is_paused else pal["accent"]
         right_edge = x + w - pad
         pct_txt = "重复" if state == "duplicate" else ("失败" if is_fail else ("排队" if state == "queued" else f"{pct:.0f}%"))
-        draw.text((right_edge, y + _s(9)), pct_txt, font=fnum, fill=accent, anchor="ra")
+        draw.text((right_edge, y + _s(10)), pct_txt, font=fnum, fill=accent, anchor="ra")
         title = _fit(task.get("name") or "download", fname,
                      w - 2 * pad - int(draw.textlength(pct_txt, font=fnum)) - _s(7))
-        draw.text((x + pad, y + _s(8)), title, font=fname, fill=pal["fg"])
-        bx, by, bw, bh = x + pad, y + _s(31), w - 2 * pad, _s(4)
+        draw.text((x + pad, y + _s(9)), title, font=fname, fill=pal["fg"])
+        bx, by, bw, bh = x + pad, y + _s(38), w - 2 * pad, _s(5)
         draw.rounded_rectangle((bx, by, bx + bw, by + bh), radius=bh // 2, fill=pal["track"])
         fillw = bw if is_fail else int(bw * max(0.0, min(1.0, pct / 100.0)))
         if fillw > 0:
             draw.rounded_rectangle((bx, by, bx + max(fillw, bh), by + bh), radius=bh // 2, fill=accent)
         # 信息行：左文字，右小按钮（暂停/继续/重试/取消）
-        bottom_y = y + _s(57)
+        bottom_y = y + _s(66)
         actions = []
         if state == "running":
             tail = f"{human(task.get('done'))} / {human(task.get('total'))}"
@@ -340,10 +362,11 @@ class TrayUI:
         else:
             tail = "已取消"
         right_cursor = right_edge
-        for text, action, danger in reversed(actions):
-            # reversed 后先画最右，仍保持主要动作在左、取消在最右
-            right_cursor = self._draw_button(draw, text, right_cursor, bottom_y - _s(1), pal,
-                                             action, task["id"], danger) - _s(4)
+        if hovered:
+            for text, action, danger in reversed(actions):
+                # reversed 后先画最右，仍保持主要动作在左、取消在最右
+                right_cursor = self._draw_button(draw, text, right_cursor, bottom_y - _s(2), pal,
+                                                 action, task["id"], danger) - _s(6)
         avail = max(_s(30), right_cursor - bx - _s(4))
         draw.text((bx, bottom_y + _s(1)), _fit(tail, fmeta, avail), font=fmeta,
                   fill=pal["bad"] if is_fail else pal["dim"])
@@ -351,8 +374,9 @@ class TrayUI:
     def _draw_single(self, draw, x, y, w, task, pal):
         """只有一张任务卡时铺成 170px 的详情卡，显示速度/ETA/连接数等完整信息。"""
         h = _s(170)
-        draw.rounded_rectangle((x, y, x + w, y + h), radius=_s(14), fill=pal["card"],
-                               outline=pal["border"], width=max(1, _s(1)))
+        hovered = task.get("id") == getattr(self, "hovered_id", None)
+        draw.rounded_rectangle((x, y, x + w, y + h), radius=_s(14), fill="#f1f8ff" if hovered else pal["card"],
+                               outline="#a9cdf3" if hovered else pal["border"], width=max(1, _s(1)))
         pad = _s(16)
         state = task["state"]
         is_done, is_fail, is_paused = state == "done", state in ("failed", "duplicate"), state == "paused"
@@ -414,23 +438,24 @@ class TrayUI:
             actions = [("保留", "keep", False), ("删除", "cancel", True)] if state == "duplicate" else [("重试", "resume", False), ("取消", "cancel", True)]
         cursor = right_edge
         bf = _font("msyh", 10.2, True)
-        for text, action, danger in actions:
-            tw = draw.textlength(text, font=bf)
-            bw2, bh2 = int(tw + _s(28)), _s(28)
-            x0 = int(cursor - bw2)
-            y0 = y + _s(132)
-            fill, fg = (pal["track"], "#555555") if danger else (pal["accent_soft"], "#145fbf")
-            draw.rounded_rectangle((x0, y0, x0 + bw2, y0 + bh2), radius=_s(8), fill=fill)
-            draw.text((x0 + bw2 // 2, y0 + _s(4)), text, font=bf, fill=fg, anchor="ma")
-            self.hit[(action, task["id"])] = (x0, y0, x0 + bw2, y0 + bh2)
-            cursor = x0 - _s(8)
+        if hovered:
+            for text, action, danger in actions:
+                tw = draw.textlength(text, font=bf)
+                bw2, bh2 = int(tw + _s(28)), _s(28)
+                x0 = int(cursor - bw2)
+                y0 = y + _s(132)
+                fill, fg = (pal["track"], "#555555") if danger else (pal["accent_soft"], "#145fbf")
+                draw.rounded_rectangle((x0, y0, x0 + bw2, y0 + bh2), radius=_s(8), fill=fill)
+                draw.text((x0 + bw2 // 2, y0 + _s(4)), text, font=bf, fill=fg, anchor="ma")
+                self.hit[(action, task["id"])] = (x0, y0, x0 + bw2, y0 + bh2)
+                cursor = x0 - _s(8)
 
     def _render(self, snap):
         pal = self.palette
         items, _more, mode = self._items_to_show(snap)
         W = _s(self.W)
         pad = _s(10)
-        card_h = _s(88)
+        card_h = _s(98)
         gap = _s(8)
         if mode == "empty":
             H = _s(190)
@@ -452,9 +477,11 @@ class TrayUI:
             y = max(_s(10), (H - content_h) // 2)
             if len(items) == 1:
                 self._draw_single(d, pad, _s(10), W - 2 * pad, items[0], pal)
+                self.last_regions = [(pad, _s(10), W - pad, _s(180), items[0]["id"])]
             else:
                 for task in items:
                     self._draw_task(d, pad, y, W - 2 * pad, task, pal)
+                    self.last_regions.append((pad, y, W - pad, y + card_h, task["id"]))
                     y += card_h + gap
         self._last_h = H
         self.photo = ImageTk.PhotoImage(img)
