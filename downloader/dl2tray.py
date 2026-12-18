@@ -25,12 +25,10 @@ from PIL import Image, ImageDraw, ImageFont, ImageTk
 import pystray
 
 FONT_DIR = Path(r"C:\Windows\Fonts")
-LIGHT = {"bg": "#f3f3f3", "card": "#ffffff", "border": "#e1e3e8", "fg": "#1b1b1b",
-         "dim": "#5c6370", "accent": "#0067c0", "accent_soft": "#e5f0fb",
-         "track": "#dde2ea", "ok": "#0f7b0f", "ok_soft": "#e8f5e8", "bad": "#c42b1c"}
-DARK = {"bg": "#202020", "card": "#2c2c2c", "border": "#3b3b3b", "fg": "#f4f4f4",
-        "dim": "#b0b0b0", "accent": "#60cdff", "accent_soft": "#173748",
-        "track": "#494949", "ok": "#6ccb5f", "ok_soft": "#243b22", "bad": "#ff99a4"}
+LIGHT = {"bg": "#0d1c37", "card": "#172b4d", "border": "#2d486f", "fg": "#f5f9ff",
+         "dim": "#9cb2d4", "accent": "#62d8ff", "accent_soft": "#204574",
+         "track": "#2a456b", "ok": "#65e5b6", "ok_soft": "#123d3c", "bad": "#ff8798"}
+DARK = dict(LIGHT)
 KEY = "#010203"       # wm_attributes -transparentcolor：窗口外沿变透明
 KEY_RGB = (1, 2, 3)
 logical = 1.0
@@ -232,6 +230,19 @@ class TrayUI:
         except tk.TclError:
             pass
         self.visible = True
+        self._animate_in(0)
+
+    def _animate_in(self, step):
+        """Twinkle Tray 式：从屏幕右缘向左滑入，ease-out 收尾。"""
+        if not self.visible:
+            return
+        frames = 12
+        t = min(1.0, step / frames)
+        ease = 1 - (1 - t) ** 3
+        dx = int((1 - ease) * (_s(self.W) + _s(30)))
+        self._place(_s(self.W), self._last_h, dx)
+        if step < frames:
+            self.root.after(16, lambda: self._animate_in(step + 1))
 
     def hide(self):
         if self.win is not None:
@@ -243,9 +254,9 @@ class TrayUI:
         ctypes.windll.user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(rect), 0)
         return rect.left, rect.top, rect.right, rect.bottom
 
-    def _place(self, w, h):
+    def _place(self, w, h, dx=0):
         _, _, right, bottom = self._workarea()
-        x = max(0, right - w - _s(12))
+        x = max(0, right - w - _s(12) + dx)
         y = max(0, bottom - h - _s(10))
         self.win.geometry(f"{w}x{h}+{x}+{y}")
 
@@ -358,42 +369,55 @@ class TrayUI:
         connected = bool(snap.get("browser_connected"))
         items, more, mode = self._items_to_show(snap)
         W = _s(self.W)
-        pad = _s(14)
-        top = _s(72)
+        pad = _s(18)
+        header_h = _s(88)
+        top = _s(86)
         card_h = _s(78)
-        gap = _s(9)
+        gap = _s(10)
+        footer_h = _s(58)
         n = len(items)
-        extra = _s(22) if more else 0
-        body_h = max(_s(118) if mode == "empty" else 0, n * (card_h + gap) - (gap if n else 0)) + extra
-        H = top + body_h + _s(54)
+        extra = _s(24) if more else 0
+        body_h = max(_s(134) if mode == "empty" else 0, n * (card_h + gap) - (gap if n else 0)) + extra
+        H = header_h + body_h + footer_h
+        # 深蓝渐变底卡，圆角外保持 KEY 透明
+        grad = Image.new("RGB", (W, H), pal["bg"])
+        gd = ImageDraw.Draw(grad)
+        c1, c2 = (10, 20, 43), (19, 45, 84)
+        for yy in range(H):
+            t = yy / max(1, H - 1)
+            gd.line((0, yy, W, yy), fill=(int(c1[0] + (c2[0] - c1[0]) * t), int(c1[1] + (c2[1] - c1[1]) * t), int(c1[2] + (c2[2] - c1[2]) * t)))
+        gd.ellipse((W - _s(145), -_s(58), W + _s(48), _s(135)), fill=(24, 54, 99))
+        gd.ellipse((W - _s(94), _s(30), W + _s(42), _s(166)), fill=(28, 73, 122))
+        gd.ellipse((-_s(80), H - _s(96), _s(95), H + _s(42)), fill=(15, 39, 74))
+        mask = Image.new("L", (W, H), 0)
+        ImageDraw.Draw(mask).rounded_rectangle((0, 0, W - 1, H - 1), radius=_s(24), fill=255)
         img = Image.new("RGB", (W, H), KEY_RGB)
+        img.paste(grad, (0, 0), mask)
         d = ImageDraw.Draw(img)
-        # 底卡（外沿透明，圆角外是 KEY）
-        d.rounded_rectangle((0, 0, W - 1, H - 1), radius=_s(18), fill=pal["bg"],
-                            outline=pal["border"], width=max(1, _s(1)))
-        # 顶栏：蓝色下载图标 + 标题 + 总数药丸
-        ix, iy, isz = pad, _s(16), _s(28)
-        d.ellipse((ix, iy, ix + isz, iy + isz), fill=pal["accent"])
-        cx, cy = ix + isz // 2, iy + isz // 2
-        d.polygon([(cx, cy + _s(8)), (cx + _s(7), cy - _s(1)), (cx + _s(2.6), cy - _s(1)),
-                   (cx + _s(2.6), cy - _s(8)), (cx - _s(2.6), cy - _s(8)),
-                   (cx - _s(2.6), cy - _s(1)), (cx - _s(7), cy - _s(1))], fill="white")
-        d.text((ix + isz + _s(10), _s(15)), "dl2 下载", font=_font("msyh", 17, True), fill=pal["fg"])
+        d.rounded_rectangle((0, 0, W - 1, H - 1), radius=_s(24), outline="#2a4269", width=max(1, _s(1)))
+        # 顶部品牌区
+        bx, by, bs = pad, _s(18), _s(34)
+        d.rounded_rectangle((bx - _s(3), by - _s(3), bx + bs + _s(3), by + bs + _s(3)), radius=_s(12), fill="#173b68")
+        d.rounded_rectangle((bx, by, bx + bs, by + bs), radius=_s(10), fill="#2f8fff")
+        cx, cy = bx + bs // 2, by + bs // 2
+        d.polygon([(cx, cy + _s(10)), (cx + _s(8.5), cy - _s(1)), (cx + _s(3.2), cy - _s(1)),
+                   (cx + _s(3.2), cy - _s(10)), (cx - _s(3.2), cy - _s(10)),
+                   (cx - _s(3.2), cy - _s(1)), (cx - _s(8.5), cy - _s(1))], fill="#ffffff")
+        d.ellipse((bx + bs - _s(9), by - _s(2), bx + bs + _s(1), by + _s(8)), fill="#62e4ff")
+        d.text((pad + _s(46), _s(13)), "dl2 下载", font=_font("msyh", 18, True), fill=pal["fg"])
         speed = float(snap.get("total_speed") or 0)
         n_active = snap.get("active", 0) + snap.get("queued", 0) + snap.get("paused", 0) + snap.get("failed", 0)
         if not n_active:
-            sub = "没有任务"
+            sub = "一切就绪 · 随时接管下载"
         elif speed > 0.005:
-            sub = f"共 {n_active} 个任务 · 合计 {speed:.2f} MB/s"
+            sub = f"{n_active} 个任务 · 合计 {speed:.2f} MB/s"
         elif snap.get("paused", 0) and not snap.get("failed", 0):
             sub = f"{snap.get('paused')} 个任务已暂停"
         else:
-            sub = f"共 {n_active} 个任务 · 当前无下载"
-        d.text((ix + isz + _s(11), _s(42)), sub, font=_font("msyh", 9.5), fill=pal["dim"])
-        # 右上角 ×：鼠标点它隐藏
-        xbox = _s(332)
-        self.hit = {"close": (_s(326), _s(10), _s(370), _s(48))}
-        d.text((_s(363), _s(18)), "×", font=_font("msyh", 17), fill=pal["dim"], anchor="ra")
+            sub = f"{n_active} 个任务 · 当前无下载"
+        d.text((pad + _s(47), _s(43)), sub, font=_font("msyh", 9.2), fill=pal["dim"])
+        self.hit = {"close": (_s(326), _s(12), _s(370), _s(50))}
+        d.text((_s(359), _s(17)), "×", font=_font("msyh", 18), fill="#a9bddb", anchor="ra")
 
         y = top
         self.last_regions = []
@@ -401,30 +425,36 @@ class TrayUI:
             self._draw_task(d, pad, y, W - 2 * pad, task, pal)
             y += card_h + gap
         if more:
-            d.text((W // 2, y + _s(3)), f"还有 {more} 个任务在排队…",
+            d.text((W // 2, y + _s(2)), f"还有 {more} 个任务在排队…",
                    font=_font("msyh", 9.5), fill=pal["dim"], anchor="mt")
             y += extra
         if mode == "empty":
-            d.ellipse((W // 2 - _s(23), top + _s(12), W // 2 + _s(23), top + _s(58)),
-                      fill=pal["accent_soft"])
-            d.rounded_rectangle((W // 2 - _s(3), top + _s(24), W // 2 + _s(3), top + _s(43)),
-                                radius=_s(3), fill=pal["accent"])
-            d.polygon([(W // 2 - _s(9), top + _s(37)), (W // 2 + _s(9), top + _s(37)),
-                       (W // 2, top + _s(47))], fill=pal["accent"])
-            d.text((W // 2, top + _s(68)), "现在没有下载任务", font=_font("msyh", 13, True),
+            ecx, ecy = W // 2, top + _s(30)
+            d.ellipse((ecx - _s(29), ecy - _s(29), ecx + _s(29), ecy + _s(29)), fill="#15345e")
+            d.ellipse((ecx - _s(24), ecy - _s(24), ecx + _s(24), ecy + _s(24)), outline="#366397", width=max(1, _s(1)))
+            d.rounded_rectangle((ecx - _s(3), ecy - _s(12), ecx + _s(3), ecy + _s(6)), radius=_s(3), fill="#72dfff")
+            d.polygon([(ecx - _s(9), ecy + _s(2)), (ecx + _s(9), ecy + _s(2)), (ecx, ecy + _s(12))], fill="#72dfff")
+            d.text((W // 2, top + _s(68)), "现在没有下载任务", font=_font("msyh", 14, True),
                    fill=pal["fg"], anchor="mt")
             hint = "在 Edge 里点下载，会自动交给 dl2" if connected else "Edge 插件未连接，请在扩展页加载 dl2ext"
-            d.text((W // 2, top + _s(92)), hint, font=_font("msyh", 9.5),
+            d.text((W // 2, top + _s(94)), hint, font=_font("msyh", 9.5),
                    fill=pal["dim"], anchor="mt")
-        # 底栏：状态点 + “Edge 接管中”，右侧详情按钮
-        fy = H - _s(48)
-        d.line((pad, fy, W - pad, fy), fill=pal["border"], width=max(1, _s(1)))
-        d.ellipse((pad, fy + _s(19), pad + _s(7), fy + _s(26)), fill=pal["ok"] if connected else pal["dim"])
-        d.text((pad + _s(12), fy + _s(14)), "Edge 浏览器接管中" if connected else "Edge 浏览器未连接",
-               font=_font("msyh", 9.5), fill=pal["dim"])
-        d.text((W - pad, fy + _s(14)), "打开下载管理台 ↗", font=_font("msyh", 10), fill=pal["accent"], anchor="ra")
-        self.hit["details"] = (W - pad - _s(126), fy + _s(4), W - pad + _s(4), fy + _s(38))
 
+        # 底部状态条 + 进入管理台的小胶囊
+        fy = H - footer_h
+        d.line((pad, fy, W - pad, fy), fill="#2b4266", width=max(1, _s(1)))
+        dot_x, dot_y = pad + _s(4), fy + _s(29)
+        d.ellipse((dot_x - _s(5), dot_y - _s(5), dot_x + _s(5), dot_y + _s(5)), fill="#123c48" if connected else "#3d3441")
+        d.ellipse((dot_x - _s(2.2), dot_y - _s(2.2), dot_x + _s(2.2), dot_y + _s(2.2)), fill=pal["ok"] if connected else pal["bad"])
+        d.text((pad + _s(15), fy + _s(19)), "Edge 已接管" if connected else "Edge 未连接",
+               font=_font("msyh", 10), fill="#deecff")
+        bw = _s(118)
+        pill = (W - pad - bw, fy + _s(14), W - pad, fy + _s(42))
+        d.rounded_rectangle(pill, radius=_s(14), fill="#1b3d6c", outline="#3a6396", width=max(1, _s(1)))
+        d.text((W - pad - bw // 2, fy + _s(19)), "下载管理台 ↗", font=_font("msyh", 9.6, True), fill="#8de4ff", anchor="mt")
+        self.hit["details"] = (pill[0] - _s(2), pill[1] - _s(4), pill[2] + _s(2), pill[3] + _s(4))
+
+        self._last_h = H
         self.photo = ImageTk.PhotoImage(img)
         self.canvas.configure(width=W, height=H)
         self.canvas.delete("all")
