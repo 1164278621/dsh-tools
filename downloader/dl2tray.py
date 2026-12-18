@@ -141,7 +141,7 @@ def _open_details(port=8765):
 
 
 class TrayUI:
-    W = 216
+    W = 356
 
     def __init__(self, manager, token, port):
         self.manager = manager
@@ -154,6 +154,10 @@ class TrayUI:
         self.canvas = None
         self.photo = None
         self.visible = False
+        self._shown_at = 0.0
+        self._anim_until = 0.0
+        self._had_focus = False
+        self._was_down = False
         self.commands = queue.Queue()
         self.prev_active = set()
         self.prev_done = set()
@@ -222,6 +226,8 @@ class TrayUI:
         self._ensure_window()
         snap = self.manager.snapshot()
         self._render(snap)
+        # 先在隐藏状态把窗口放到屏幕右缘外，再显示，避免第一帧先闪在终点
+        self._place(_s(self.W), self._last_h, _s(self.W) + _s(30))
         self.win.deiconify()
         self.win.lift()
         self.win.attributes("-topmost", True)
@@ -230,6 +236,10 @@ class TrayUI:
         except tk.TclError:
             pass
         self.visible = True
+        self._shown_at = time.time()
+        self._anim_until = self._shown_at + 0.38
+        self._had_focus = False
+        self._was_down = False
         self._animate_in(0)
 
     def _animate_in(self, step):
@@ -351,8 +361,8 @@ class TrayUI:
         footer_h = _s(42)
         n = len(items)
         extra = _s(18) if more else 0
-        body_h = max(_s(96) if mode == "empty" else 0, n * (card_h + gap) - (gap if n else 0)) + extra
-        H = max(_s(188), header_h + body_h + footer_h)
+        body_h = max(_s(128) if mode == "empty" else 0, n * (card_h + gap) - (gap if n else 0)) + extra
+        H = header_h + body_h + (0 if mode == "empty" else footer_h)
         img = Image.new("RGB", (W, H), KEY_RGB)
         d = ImageDraw.Draw(img)
         # 白色 Fluent 浮窗：贴边浅灰细线、10px 圆角（Twinkle Tray 的 flyout 宽 216px）
@@ -373,9 +383,9 @@ class TrayUI:
             sub = f"{snap.get('paused')} 个任务已暂停"
         else:
             sub = f"{n_active} 个任务 · 当前无下载"
-        d.text((pad + _s(35), _s(32)), sub, font=_font("msyh", 8.2), fill=pal["dim"])
-        self.hit = {"close": (W - _s(43), _s(5), W - _s(2), _s(42))}
-        d.text((W - _s(13), _s(11)), "×", font=_font("msyh", 15.5), fill="#666666", anchor="ra")
+        if mode != "empty":
+            d.text((pad + _s(35), _s(32)), sub, font=_font("msyh", 8.2), fill=pal["dim"])
+        self.hit = {}
         y = top
         self.last_regions = []
         for task in items:
@@ -389,19 +399,18 @@ class TrayUI:
             ecx, ecy = W // 2, top + _s(21)
             d.ellipse((ecx - _s(20), ecy - _s(20), ecx + _s(20), ecy + _s(20)), fill="#e3f0fd")
             d.text((ecx, ecy - _s(1)), "↓", font=_font("msyh", 22, True), fill=pal["accent"], anchor="mm")
-            d.text((W // 2, top + _s(48)), "现在没有下载任务", font=_font("msyh", 11.5, True),
+            d.text((W // 2, top + _s(48)), "没有下载任务", font=_font("msyh", 11.5, True),
                    fill=pal["fg"], anchor="mt")
-            hint = "在 Edge 里点下载，会自动交给 dl2" if connected else "Edge 未连接，请加载 dl2ext"
-            d.text((W // 2, top + _s(68)), hint, font=_font("msyh", 8.2), fill=pal["dim"], anchor="mt")
-        fy = H - footer_h
-        d.line((pad, fy, W - pad, fy), fill=pal["border"], width=max(1, _s(1)))
-        dot_x, dot_y = pad + _s(3), fy + _s(21)
-        d.ellipse((dot_x - _s(3.5), dot_y - _s(3.5), dot_x + _s(3.5), dot_y + _s(3.5)),
-                  fill="#12965d" if connected else "#aaaaaa")
-        d.text((pad + _s(11), fy + _s(13)), "Edge 已接管" if connected else "Edge 未连接",
-               font=_font("msyh", 9), fill=pal["fg"])
-        self.hit["details"] = (W - pad - _s(74), fy + _s(5), W - pad + _s(3), fy + _s(36))
-        d.text((W - pad, fy + _s(13)), "管理台 ↗", font=_font("msyh", 9, True), fill=pal["accent"], anchor="ra")
+        if mode != "empty":
+            fy = H - footer_h
+            d.line((pad, fy, W - pad, fy), fill=pal["border"], width=max(1, _s(1)))
+            dot_x, dot_y = pad + _s(3), fy + _s(21)
+            d.ellipse((dot_x - _s(3.5), dot_y - _s(3.5), dot_x + _s(3.5), dot_y + _s(3.5)),
+                      fill="#12965d" if connected else "#aaaaaa")
+            d.text((pad + _s(11), fy + _s(13)), "Edge 已接管" if connected else "Edge 未连接",
+                   font=_font("msyh", 9), fill=pal["fg"])
+            self.hit["details"] = (W - pad - _s(74), fy + _s(5), W - pad + _s(3), fy + _s(36))
+            d.text((W - pad, fy + _s(13)), "管理台 ↗", font=_font("msyh", 9, True), fill=pal["accent"], anchor="ra")
         self._last_h = H
         self.photo = ImageTk.PhotoImage(img)
         self.canvas.configure(width=W, height=H)
@@ -465,6 +474,28 @@ class TrayUI:
             if getattr(self.manager, "show_requested", False):
                 self.manager.show_requested = False
                 self.show()
+            if self.visible and time.time() >= self._anim_until and time.time() - self._shown_at > 0.35:
+                try:
+                    u = ctypes.windll.user32
+                    u.GetForegroundWindow.restype = wintypes.HWND
+                    u.GetAncestor.restype = wintypes.HWND
+                    hwnd = u.GetAncestor(self.win.winfo_id(), 2)
+                    fg = int(u.GetForegroundWindow() or 0)
+                    if fg == int(hwnd or 0):
+                        self._had_focus = True
+                    elif self._had_focus:
+                        self.hide()
+                    down = bool(u.GetAsyncKeyState(0x01) & 0x8000)
+                    if down and not self._was_down:
+                        pt = wintypes.POINT()
+                        rc = wintypes.RECT()
+                        u.GetCursorPos(ctypes.byref(pt))
+                        u.GetWindowRect(hwnd, ctypes.byref(rc))
+                        if not (rc.left <= pt.x <= rc.right and rc.top <= pt.y <= rc.bottom):
+                            self.hide()
+                    self._was_down = down
+                except Exception:
+                    pass
             snap = self.manager.snapshot()
             self.last_snap = snap
             self._update_icon(snap)
@@ -480,7 +511,7 @@ class TrayUI:
             except Exception:
                 pass
         if not self.closing:
-            self.root.after(300, self.poll)
+            self.root.after(80 if self.visible else 300, self.poll)
 
     def _finish(self):
         if self.closing:
