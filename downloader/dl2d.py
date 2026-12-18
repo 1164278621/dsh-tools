@@ -31,6 +31,7 @@ UI_DIR = HERE / "dl2ui"
 DEFAULT_PORT = 8765
 DEFAULT_DIR = r"F:\下载" if os.path.isdir(r"F:\下载") else str(Path.home() / "Downloads")
 MAX_PARALLEL = 2
+FAILED_TTL = 10 * 60  # 失败/取消的任务留 10 分钟可重试，过期自动清掉
 
 sys.path.insert(0, str(HERE))
 for _lib in (HERE / "pylibs2", HERE / "pylibs"):
@@ -143,6 +144,8 @@ class Manager:
                 t["header_file"] = ""
             self.tasks[t["id"]] = t
             self.order.append(t["id"])
+        if self._expire_locked():
+            self._save_locked()
         if self.order:
             log(f"恢复队列 {len(self.order)} 条（待续 {len(self.queue)} 条）")
 
@@ -161,6 +164,32 @@ class Manager:
             os.replace(tmp, self.state_path)
         except OSError as e:
             log(f"保存任务队列失败：{type(e).__name__}: {e}")
+
+    def _expire_locked(self, now=None):
+        now = time.time() if now is None else now
+        gone = []
+        for tid in list(self.order):
+            t = self.tasks.get(tid)
+            if t is None:
+                self.order.remove(tid)
+                continue
+            if t.get("state") not in ("failed", "canceled"):
+                continue
+            if now - (t.get("ended") or t.get("created") or 0) < FAILED_TTL:
+                continue
+            self.tasks.pop(tid, None)
+            self.order.remove(tid)
+            key = os.path.normcase(t.get("dest") or "")
+            reused = key and any(
+                other is not t and os.path.normcase(other.get("dest") or "") == key
+                and other.get("state") != "canceled" for other in self.tasks.values())
+            if not reused:
+                self._cleanup_files(t)
+            self._drop_header(t)
+            gone.append(tid)
+        if gone:
+            log(f"清理过期任务 {len(gone)} 条")
+        return gone
 
     @staticmethod
     def _cleanup_files(t):
@@ -369,6 +398,8 @@ class Manager:
         while not self.exit_event.is_set():
             starts = []
             with self.wake:
+                if self._expire_locked():
+                    self._save_locked()
                 while self.queue and len(self.procs) < self.max_parallel and not self.exit_event.is_set():
                     tid = self.queue.pop(0)
                     t = self.tasks.get(tid)
